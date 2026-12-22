@@ -150,4 +150,4 @@ ntfsrepairclone/
 
 ## License
 
-**MIT** (see `package.json`)
+**MIT** ( see `package.json`)
