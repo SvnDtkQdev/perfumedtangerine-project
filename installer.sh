@@ -40,7 +40,7 @@ fi
 # ------------------------------------------
 # 2. System packages (distro auto-detect)
 # ------------------------------------------
-SYS_PKGS="ntfs-3g e2fsprogs util-linux psmisc coreutils"
+SYS_PKGS="ntfs-3g ntfsprogs e2fsprogs util-linux psmisc coreutils"
 if [ "$install_node" = true ]; then
   SYS_PKGS="$SYS_PKGS nodejs npm"
 fi
@@ -56,6 +56,7 @@ elif command -v apt-get >/dev/null 2>&1; then
   $SUDO apt-get install -y ntfs-3g e2fsprogs util-linux psmisc coreutils \
     $( [ "$install_node" = true ] && echo nodejs npm ) || \
     echo "⚠  apt could not install all packages; continuing."
+  $SUDO apt-get install -y ntfsprogs || true
 elif command -v dnf >/dev/null 2>&1; then
   echo "  Package manager: dnf (Fedora / RHEL)"
   $SUDO dnf install -y $SYS_PKGS || \

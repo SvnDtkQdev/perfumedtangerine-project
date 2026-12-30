@@ -100,7 +100,7 @@ Keys: `UP`/`DOWN` move, `ENTER` selects/confirms, `SPACE` ticks a volume in the 
 
 | Package / tool | Role |
 |----------------|------|
-| **ntfs-3g** / ntfsprogs | `ntfsfix`, `ntfs-3g`, `ntfsinfo`, `mkntfs` |
+| **ntfs-3g** + **ntfsprogs** | `ntfsfix`, `ntfs-3g`, `ntfsinfo`, `mkntfs` |
 | **e2fsprogs** | `badblocks` |
 | **util-linux** | `lsblk`, `blkid`, `findmnt`, `mount`, `umount`, `blockdev` |
 | **psmisc / coreutils** | `fuser`, `dd`, `sync` |
