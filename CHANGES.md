@@ -1,3 +1,72 @@
+# NTFS-REPAIR changes
+
+## 13.0.9 fixpack (Svn DtkQdev)
+
+- Main menu after option 4: full hard clear + no full report dump (one-line notice only) so title/key-image/selected volumes stay intact.
+- Option 17 warning text updated; force mount adds multi-pass ntfsfix + RO badblocks + last-resort force mount (never badblocks -w).
+- Option 2 auto-fix: multi-pass ntfsfix, hiber cleanup, RW verify.
+- install.sh: system packages on install; fallback to install-system-deps.sh if ntfsfix still missing.
+
+---
+
+# NTFS-REPAIR changes
+
+## 13.0.9 (Svn DtkQdev) — force mount + clear + deps
+
+- Terminal fully cleared on every menu enter and return to main menu (screen + scrollback + SGR reset).
+- New **option 17: force mount** — mandatory data-loss warning, double confirm, aggressive unmount + ntfsfix + force/rw/remove_hiberfile mount only (no safe path).
+- **install.sh** installs system packages (ntfs-3g, e2fsprogs/badblocks, util-linux, …) on pacman/apt/dnf/zypper at install time.
+- Informations lists all system tools + Node packages + install-time package set.
+
+---
+
+# NTFS-REPAIR changes
+
+## 13.0.9 (Svn DtkQdev)
+
+- Version **13.0.9** and author **Svn DtkQdev** everywhere (app, informations, package.json).
+- Option 1 volume list: company/disk name (vendor+model), partition size, disk size, label, transport.
+- Main menu selected volumes show `/dev/sdXN (Company Name "label" size)`.
+- Option 15 chkdsk kit: stronger offline force, multi-pass ntfsfix, hibernation remove_hiberfile cycles, RO/RW write tests, last-resort recovery loop.
+
+---
+
+# NTFS-REPAIR changes
+
+## 1.3.0.11 (SvN DtkQdev)
+
+- Key image: same size/aspect ratio; **maximum quality** (TRUECOLOR, DIN99D, diffusion dither, workFactor 1.0, preprocessing, symbols=all).
+- Progress bars: head now reaches and **replaces the last `#`** (`[----------------------------->$]`), then cyan stars for 3s.
+- Option 15 chkdsk kit upgraded: force unmount, multi-pass ntfsfix, repeated dirty clear, bad-sector list, hibernation `remove_hiberfile` mount cycle, structure probe, surface scan, final passes, RO/RW mount+write verification. Aimed at fixing USB/NTFS without Windows when possible.
+
+---
+
+# NTFS-REPAIR changes
+
+## 1.3.0.10 (SvN DtkQdev)
+
+- Clean display per menu: mounting-errors report from option 4 is shown **only on the main menu**. All other menus/screens clear the terminal and draw a clean header (no leftover mounting-errors block).
+- New option **15: chkdsk NTFS fix - beta** — multi-phase Linux kit mapped to Windows chkdsk stages (verify → /f-like fix → dirty clear → bad-sector list → structure probes → light surface scan → post-check) using ntfsfix/ntfsinfo/badblocks.
+- Former **dd fix bad blocks** renumbered to **option 16**.
+
+---
+
+# NTFS-REPAIR changes
+
+## 1.3.0.9 (SvN DtkQdev)
+
+- Progress bars: wider (60 cells), shared across all menus. Colors: `[` `]` yellow, `-` orange, `>` green, `$` red, `#` grey; order is `>$`. Completion fills the bar with cyan `*` for 3 seconds before disappearing.
+- Main menu list markers: `[` `]` always white (progress bars keep yellow brackets).
+- Removed the main-menu subtitle line "NTFS Volume Repair Tool - diagnostics and repair helpers for NTFS volumes".
+- Volume selection: "← Back (keep current selection)" is the confirmation step — tick volumes, tick Back, then ENTER. Volumes are only applied when Back is selected. Last option is navigable (`loop: true`, larger `pageSize`).
+- Key image: same size/aspect ratio; richer symbols + ordered dither for better depth/color fidelity.
+- Bad blocks (option 6): fuller kit — read-only badblocks scan + `ntfsfix -n/-b/-d` helpers and Windows chkdsk guidance.
+- Informations (option 11): shows Version **1.3.0.9** and Author **SvN DtkQdev**.
+- Local launchers in the install folder: `./ntfs-repair`, `./ksvn`, `./ntfsre-pair`. Global commands after install remain `ntfs-repair`, `ntfsre-pair`, `ksvn`.
+- package.json version set to 1.3.0.9; author SvN DtkQdev.
+
+---
+
 # Changes in 1.0.1
 
 Line numbers refer to the **original** `index.js` (1305 lines).

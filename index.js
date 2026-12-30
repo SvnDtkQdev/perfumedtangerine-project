@@ -15,9 +15,11 @@ const { spawn, spawnSync } = require('child_process');
 // ============================================
 
 const APP_DIR = __dirname;
-const SPECIAL_CHARS = ['~', '+', '_', '-', '=', '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '{', '}', ':', '"', '<', '>', '?', '[', ']', ';', "'", ',', '.', '/', '\\', '|'];
-const ALPHANUM_CHARS = ['1', '3', '5', '6', '9', '0', 'i', 'h', 'H', 'x', 'X', 's', 'q', 'k', 'z', 'v', 'n', 'L'];
-const MARKER_POOL = [...SPECIAL_CHARS, ...ALPHANUM_CHARS];
+const APP_VERSION = '13.0.9';
+const APP_AUTHOR = 'Svn DtkQdev';
+// Exact character range allowed as main-menu [marker] after returning to the main menu:
+// !@#$%^&*()`~13690 -=_+[]{}\|;:'",.<>/?
+const MARKER_POOL = [..."!@#$%^&*()`~13690-=_+[]{}\\|;:'\",.<>/?"];
 
 const MENU_OPTIONS = [
   { id: 1,  label: 'select NTFS volume',      desc: 'Select NTFS volume(s) for operations (multiple volumes supported)' },
@@ -34,10 +36,12 @@ const MENU_OPTIONS = [
   { id: 12, label: 'system dependencies',     desc: 'Install/verify/troubleshoot local deps (ntfs-3g, ntfsfix, badblocks)' },
   { id: 13, label: 'help & usage',            desc: 'Show help, safety notes, and keyboard shortcuts' },
   { id: 14, label: 'advanced options',        desc: 'Advanced diagnostics and guided repair utilities' },
-  { id: 15, label: 'dd fix bad blocks',       desc: 'Guided low-level block overwrite for specific bad sectors (DANGEROUS)' },
+  { id: 15, label: 'chkdsk NTFS fix - beta',  desc: 'Full Linux chkdsk-style kit: multi-pass fix, dirty/hiber clear, mount verify' },
+  { id: 16, label: 'dd fix bad blocks',       desc: 'Guided low-level block overwrite for specific bad sectors (DANGEROUS)' },
+  { id: 17, label: 'force mount',             desc: 'FORCE mount NTFS (data loss assumed; overwrites / aggressive force)' },
 ];
 
-const STATUS_BAR_LENGTH = 45;
+const STATUS_BAR_LENGTH = 60;
 const KEY_IMAGE_PATH = path.join(APP_DIR, 'redkeys.png');
 const DEPS_DIR = path.join(APP_DIR, 'deps');
 const DEPS_BIN_DIR = path.join(DEPS_DIR, 'usr', 'bin');
@@ -60,6 +64,7 @@ let sessionState = {
   optionStatus: {},      // { [id]: { done, marker, color } }
   initialMarkers: {},    // { [id]: markerChar }
   selectedVolumes: [],
+  selectedVolumeDetails: {}, // path -> { path, size, model, label, diskModel, diskSize, vendor }
   sessionCount: 0,
   lastCompletedOption: null,
   mountingErrorsOutput: '',
@@ -92,16 +97,26 @@ let chafaInstance = null;
 function getChafa() {
   if (chafaInstance || !chafaLib) return chafaInstance;
   try {
-    const { Chafa, PixelMode, ColorSpace, DitherMode } = chafaLib;
+    const { Chafa, PixelMode, ColorSpace, DitherMode, CanvasMode, ColorExtractor } = chafaLib;
+    // Quality-first config: same cell geometry (KEY_IMG_COLS x KEY_IMG_ROWS) keeps
+    // proportions/aspect ratio identical to the main menu layout. workFactor=1,
+    // diffusion dither, DIN99d color space and preprocessing maximize color depth.
     chafaInstance = new Chafa({
       termW: KEY_IMG_COLS,
       termH: KEY_IMG_ROWS,
-      pixelMode: PixelMode.SYMBOLS, // text only (see comment above)
-      cellW: 8,                     // explicit cell size => no terminal probing
+      pixelMode: PixelMode.SYMBOLS, // text only (avoids kitty/sixel layout corruption)
+      cellW: 8,                     // explicit => no terminal probe / stdin pause
       cellH: 16,
-      symbols: 'block',
-      colorSpace: ColorSpace.RGB,
-      ditherMode: DitherMode.NONE,
+      canvasMode: CanvasMode.TRUECOLOR,
+      symbols: 'all',
+      fillSymbols: 'block+solid+space',
+      colorSpace: ColorSpace.DIN99D,
+      colorExtractor: ColorExtractor.MEDIAN,
+      ditherMode: DitherMode.DIFFUSION,
+      workFactor: 1.0,
+      preprocessing: 1,
+      fgOnly: 0,
+      tuned: 0,
     });
   } catch (e) {
     chafaLoadError = e;
@@ -133,8 +148,10 @@ const colors = {
   keyOrange: chalk.hex('#FF8C00'),
   arrowGreen: chalk.hex('#00FF00'),
   dashYellow: chalk.hex('#FFFF00'),
+  dashOrange: chalk.hex('#FF8C00'),
   hashGray: chalk.hex('#808080'),
   bracketWhite: chalk.hex('#FFFFFF'),
+  bracketYellow: chalk.hex('#FFFF00'),
   starCyan: chalk.hex('#00FFFF'),
   optionLabel: chalk.hex('#FFFFFF'),
   optionDesc: chalk.hex('#888888'),
@@ -171,12 +188,14 @@ const markerColors = [
   chalk.hex('#ADFF2F'),   // GreenYellow
 ];
 
-function getRandomMarker() {
-  return MARKER_POOL[Math.floor(Math.random() * MARKER_POOL.length)];
+function getRandomMarker(exclude) {
+  const pool = exclude ? MARKER_POOL.filter(ch => ch !== exclude) : MARKER_POOL;
+  return pool[Math.floor(Math.random() * pool.length)];
 }
 
-function getRandomMarkerColor() {
-  return markerColors[Math.floor(Math.random() * markerColors.length)];
+function getRandomMarkerColor(excludeFn) {
+  const pool = excludeFn ? markerColors.filter(fn => fn !== excludeFn) : markerColors;
+  return pool[Math.floor(Math.random() * pool.length)];
 }
 
 function initializeMarkers() {
@@ -192,7 +211,26 @@ function initializeMarkers() {
 // ============================================
 
 function clearScreen() {
-  process.stdout.write('\x1b[2J\x1b[H\x1b[3J');
+  // Hard clear so previous menu/option text cannot bleed into the next screen
+  // (esp. after option 4 mounting-errors result -> main menu).
+  try {
+    process.stdout.write('\x1b[?25l');   // hide cursor while clearing
+    process.stdout.write('\x1b[?1049l'); // leave alternate screen buffer
+    process.stdout.write('\x1b[0m');     // reset all attributes
+    process.stdout.write('\x1bc');      // RIS full reset (many terminals)
+    process.stdout.write('\x1b[2J');     // erase entire screen
+    process.stdout.write('\x1b[3J');     // erase scrollback
+    process.stdout.write('\x1b[H');      // cursor to 1;1
+    process.stdout.write('\x1b[0J');     // erase down from cursor
+    if (typeof process.stdout.cursorTo === 'function') process.stdout.cursorTo(0, 0);
+    if (typeof process.stdout.clearScreenDown === 'function') process.stdout.clearScreenDown();
+    if (typeof process.stdout.write === 'function' && process.stdout.isTTY) {
+      try { process.stdout.write(''); } catch (_) {}
+    }
+    process.stdout.write('\x1b[?25h');   // show cursor
+  } catch (_) {
+    try { process.stdout.write('\x1b[2J\x1b[3J\x1b[H\x1b[?25h'); } catch (__) {}
+  }
 }
 
 function sleep(ms) {
@@ -417,43 +455,35 @@ async function drawHeader({ showVolumes = true, showMountingErrors = true } = {}
 
   if (showVolumes) {
     if (sessionState.selectedVolumes.length > 0) {
-      console.log(colors.volumeSelected('Selected volumes: ') + colors.info(sessionState.selectedVolumes.join(', ')));
+      const parts = sessionState.selectedVolumes.map(path => {
+        const d = sessionState.selectedVolumeDetails[path] || {};
+        const company = d.company || d.diskModel || d.model || '';
+        const label = d.label ? ` "${d.label}"` : '';
+        const size = d.size ? ` ${d.size}` : '';
+        if (company) return `${path} (${company}${label}${size})`;
+        return path + (label || size ? ` (${(label + size).trim()})` : '');
+      });
+      console.log(colors.volumeSelected('Selected volumes: ') + colors.info(parts.join(', ')));
     } else {
       console.log(colors.warning('Selected volumes: ') + colors.dim('(none) - use option 1 to select'));
     }
   }
 
   if (showMountingErrors && sessionState.showMountingErrors) {
+    // Do NOT dump the full option-4 report here — it flooded the main menu and
+    // visually replaced title / key image / selected volumes. One-line notice only.
     console.log('');
-    console.log(colors.info('╔══════════════════════════════════════════════════════════════════════╗'));
-    console.log(colors.info('║                     MOUNTING ERRORS REPORT (Option 4)                ║'));
-    console.log(colors.info('╚══════════════════════════════════════════════════════════════════════╝'));
-    if (sessionState.mountingErrorsOutput && sessionState.mountingErrorsOutput.trim()) {
-      const lines = sessionState.mountingErrorsOutput.split('\n');
-      // Keep menu readable but complete enough: show full report (scrollback available)
-      lines.forEach(line => {
-        if (/^--- SUMMARY ---/.test(line) || /^===/.test(line)) {
-          console.log(colors.info(line));
-        } else if (/error|fail|corrupt|dirty|read-only|denied|invalid|cannot|unable|warning/i.test(line)) {
-          console.log(colors.warning(line));
-        } else if (/^--- /.test(line)) {
-          console.log(colors.optionLabel(line));
-        } else {
-          console.log(colors.optionDesc(line));
-        }
-      });
-    } else {
-      console.log(colors.success('No mounting errors detected.'));
-    }
-    console.log(colors.info('────────────────────────────────────────────────────────────────────────'));
+    console.log(colors.info('Mounting errors check (option 4): ') +
+      colors.dim('last report kept — re-run option 4 to refresh; full text was shown after the check.'));
   }
 
   console.log('');
-  console.log(colors.subtitle('NTFS Volume Repair Tool - diagnostics and repair helpers for NTFS volumes'));
   console.log(hr(72));
 }
 
 async function drawFullInterface(options = {}) {
+  clearScreen();
+  await sleep(20);
   clearScreen();
   await drawHeader(options);
 }
@@ -464,48 +494,105 @@ async function drawFullInterface(options = {}) {
 
 function getNTFSVolumes() {
   const volumes = [];
+  function fmtSize(bytes) {
+    const n = Number(bytes);
+    if (!isFinite(n) || n <= 0) return 'Unknown';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let i = 0, v = n;
+    while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+    return (i === 0 ? String(v) : v.toFixed(1)) + units[i];
+  }
+
   try {
-    const r = runCommandCapture("lsblk -J -b -o NAME,PATH,FSTYPE,SIZE,MOUNTPOINT,MOUNTPOINTS,RO,MODEL,LABEL,UUID 2>/dev/null || lsblk -J -b -o NAME,PATH,FSTYPE,SIZE,MOUNTPOINT,RO,MODEL,LABEL,UUID 2>/dev/null", { timeout: 10000 });
-    const data = JSON.parse(r.stdout); // throws on empty output -> blkid fallback below
+    // Include VENDOR + MODEL so we can show company/disk name (usually on parent disk)
+    const r = runCommandCapture(
+      "lsblk -J -b -o NAME,PATH,FSTYPE,SIZE,MOUNTPOINT,MOUNTPOINTS,RO,MODEL,VENDOR,LABEL,UUID,TYPE,TRAN 2>/dev/null || " +
+      "lsblk -J -b -o NAME,PATH,FSTYPE,SIZE,MOUNTPOINT,RO,MODEL,LABEL,UUID,TYPE 2>/dev/null",
+      { timeout: 12000 }
+    );
+    const data = JSON.parse(r.stdout);
 
-    function fmtSize(bytes) {
-      const n = Number(bytes);
-      if (!isFinite(n) || n <= 0) return 'Unknown';
-      const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-      let i = 0, v = n;
-      while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
-      return (i === 0 ? String(v) : v.toFixed(1)) + units[i];
-    }
-
-    function traverse(blockDevices) {
+    function traverse(blockDevices, parentCtx) {
       if (!blockDevices) return;
       for (const dev of blockDevices) {
+        const vendor = (dev.vendor || '').trim();
+        const model = (dev.model || '').trim();
+        const ctx = {
+          diskModel: model || (parentCtx && parentCtx.diskModel) || '',
+          diskVendor: vendor || (parentCtx && parentCtx.diskVendor) || '',
+          diskSize: (dev.type === 'disk' && dev.size) ? fmtSize(dev.size)
+            : (parentCtx && parentCtx.diskSize) || '',
+          diskName: (dev.type === 'disk' ? (dev.name || '') : (parentCtx && parentCtx.diskName) || ''),
+          diskPath: (dev.type === 'disk' ? (dev.path || ('/dev/' + (dev.name || ''))) : (parentCtx && parentCtx.diskPath) || ''),
+          transport: (dev.tran || (parentCtx && parentCtx.transport) || ''),
+        };
+        // Prefer combined company name: "Vendor Model"
+        const company = [ctx.diskVendor, ctx.diskModel].filter(Boolean).join(' ').trim()
+          || ctx.diskModel || ctx.diskVendor || '';
+
         if (String(dev.fstype || '').toLowerCase() === 'ntfs') {
           const devPath = dev.path || ('/dev/' + dev.name);
-          const mp = dev.mountpoint || (Array.isArray(dev.mountpoints) ? (dev.mountpoints.filter(Boolean)[0] || '') : (dev.mountpoints || '')) || 'not mounted';
+          const mp = dev.mountpoint
+            || (Array.isArray(dev.mountpoints) ? (dev.mountpoints.filter(Boolean)[0] || '') : (dev.mountpoints || ''))
+            || 'not mounted';
           volumes.push({
             path: devPath,
             name: dev.name || devPath,
             size: fmtSize(dev.size),
+            sizeBytes: Number(dev.size) || 0,
             mountpoint: mp,
             ro: (dev.ro === true || dev.ro === '1' || dev.ro === 1) ? 'ro' : 'rw',
-            model: dev.model || '',
-            label: dev.label || '',
+            model: model || ctx.diskModel || '',
+            vendor: vendor || ctx.diskVendor || '',
+            company: company || 'Unknown disk',
+            diskModel: ctx.diskModel || '',
+            diskVendor: ctx.diskVendor || '',
+            diskSize: ctx.diskSize || fmtSize(dev.size),
+            diskName: ctx.diskName || '',
+            diskPath: ctx.diskPath || '',
+            transport: ctx.transport || '',
+            label: (dev.label || '').trim(),
             uuid: dev.uuid || '',
             selected: sessionState.selectedVolumes.includes(devPath),
           });
         }
-        if (dev.children) traverse(dev.children);
+        if (dev.children) traverse(dev.children, ctx);
       }
     }
-    traverse(data.blockdevices);
+    traverse(data.blockdevices, null);
   } catch (e) {
     try {
       const output = runCommandCapture("blkid -t TYPE=ntfs -o device 2>/dev/null", { timeout: 10000 }).stdout;
       output.trim().split('\n').filter(Boolean).forEach(p => {
         const devPath = p.trim();
+        // Enrich from lsblk single device if possible
+        let company = '', size = 'Unknown', label = '', model = '';
+        try {
+          const one = runCommandCapture(
+            `lsblk -n -b -o SIZE,MODEL,VENDOR,LABEL,TYPE ${devPath.replace(/[^a-zA-Z0-9/_\-]/g, '')} 2>/dev/null; ` +
+            `lsblk -n -b -o SIZE,MODEL,VENDOR -d $(lsblk -n -o PKNAME ${devPath.replace(/[^a-zA-Z0-9/_\-]/g, '')} 2>/dev/null | head -1 | sed 's|^|/dev/|') 2>/dev/null`,
+            { timeout: 5000 }
+          ).stdout.trim();
+          // best-effort parse ignored if empty
+        } catch (_) {}
         volumes.push({
-          path: devPath, name: devPath.replace('/dev/', ''), size: 'Unknown', mountpoint: 'Unknown', ro: '?', model: '', label: '', uuid: '',
+          path: devPath,
+          name: devPath.replace('/dev/', ''),
+          size,
+          sizeBytes: 0,
+          mountpoint: 'Unknown',
+          ro: '?',
+          model,
+          vendor: '',
+          company: company || 'Unknown disk',
+          diskModel: model,
+          diskVendor: '',
+          diskSize: size,
+          diskName: '',
+          diskPath: '',
+          transport: '',
+          label,
+          uuid: '',
           selected: sessionState.selectedVolumes.includes(devPath),
         });
       });
@@ -522,14 +609,24 @@ const PROGRESS_LINES = 3; // blank line + bar line + hint line
 
 function buildProgressBar(position, { done = false } = {}) {
   const frames = STATUS_BAR_LENGTH;
-  const open = colors.bracketWhite('[');
-  const close = colors.bracketWhite(']');
+  const open = colors.bracketYellow('[');
+  const close = colors.bracketYellow(']');
   if (done) return open + colors.starCyan('*'.repeat(frames)) + close;
-  const arrowPos = Math.min(position, Math.max(0, frames - 6));
-  const dashes = colors.dashYellow('-'.repeat(arrowPos));
-  const arrowDollar = colors.arrowGreen('>') + colors.keyRed('$');
-  const hashes = colors.hashGray('#'.repeat(Math.max(0, frames - arrowPos - 2)));
-  return open + dashes + arrowDollar + hashes + close;
+  // Animation: [$####...] -> [>$###...] -> [->$##...] -> [-------------->$]
+  // '>' always immediately before '$'. When arrowPos == maxPos, the head replaces
+  // the last '#' so the bar is fully filled: [----------------------------->$]
+  const headLen = 2; // '>' + '$'
+  const maxPos = Math.max(0, frames - headLen);
+  const arrowPos = Math.min(Math.max(0, position), maxPos);
+  const dashes = colors.dashOrange('-'.repeat(arrowPos));
+  const head = colors.arrowGreen('>') + colors.keyRed('$');
+  const hashes = colors.hashGray('#'.repeat(Math.max(0, frames - arrowPos - headLen)));
+  return open + dashes + head + hashes + close;
+}
+
+/** Inclusive max head position so the bar can replace the final '#'. */
+function progressMaxPos() {
+  return Math.max(0, STATUS_BAR_LENGTH - 2);
 }
 
 // Draws one progress frame. With rewind=true the previous frame is erased first; erase +
@@ -547,9 +644,9 @@ function drawProgressFrame(bar, label, hint = '', rewind = false) {
 
 // Runs `work()` (must return a Promise and must NOT block the event loop) while an
 // animated progress bar is shown. Returns the value produced by `work`.
-async function runWithProgress(label, work, { hint = 'Working... please wait', showMountingErrors = sessionState.showMountingErrors } = {}) {
+async function runWithProgress(label, work, { hint = 'Working... please wait', showMountingErrors = false } = {}) {
   clearScreen();
-  await drawHeader({ showVolumes: true, showMountingErrors });
+  await drawHeader({ showVolumes: true, showMountingErrors: false });
   let finished = false;
   let value;
   let error = null;
@@ -560,35 +657,38 @@ async function runWithProgress(label, work, { hint = 'Working... please wait', s
   let i = 0;
   let drawn = false;
   while (!finished) {
-    drawProgressFrame(buildProgressBar(i % (STATUS_BAR_LENGTH - 4)), label, hint, drawn);
+    drawProgressFrame(buildProgressBar(i % (progressMaxPos() + 1)), label, hint, drawn);
     drawn = true;
     await Promise.race([sleep(120), task]);
     i++;
   }
   await task;
   drawProgressFrame(buildProgressBar(0, { done: true }), label, '', drawn);
-  await sleep(250);
+  await sleep(3000); // cyan stars hold 3 seconds before bar disappears
   if (error) throw error;
   return value;
 }
 
 async function animateProgress(label, duration = 1200) {
-  const frames = STATUS_BAR_LENGTH;
-  const frameDuration = Math.max(20, Math.floor(duration / frames));
+  const maxPos = progressMaxPos();
+  const steps = maxPos + 1; // 0 .. maxPos inclusive so last '#' is replaced
+  const frameDuration = Math.max(20, Math.floor(duration / steps));
   clearScreen();
-  await drawHeader({ showVolumes: true, showMountingErrors: sessionState.showMountingErrors });
-  for (let i = 0; i <= frames; i++) {
-    drawProgressFrame(i < frames ? buildProgressBar(i) : buildProgressBar(0, { done: true }), label, '', i > 0);
+  await drawHeader({ showVolumes: true, showMountingErrors: false });
+  for (let i = 0; i <= maxPos; i++) {
+    drawProgressFrame(buildProgressBar(i), label, '', i > 0);
     await sleep(frameDuration);
   }
-  await sleep(200);
+  // Final frame: head has replaced the last '#', then cyan stars for 3s
+  drawProgressFrame(buildProgressBar(0, { done: true }), label, '', true);
+  await sleep(3000);
 }
 
 async function selectVolumesMenu() {
   await animateProgress('Detecting NTFS volumes...', 1200);
   const volumes = getNTFSVolumes();
   clearScreen();
-  await drawHeader({ showVolumes: true, showMountingErrors: sessionState.showMountingErrors });
+  await drawHeader({ showVolumes: true, showMountingErrors: false });
   console.log('\n' + colors.title('SELECT NTFS VOLUME(S)'));
   console.log(colors.subtitle('SPACE = tick/untick a volume, ENTER = confirm. Multiple volumes supported.\n'));
 
@@ -602,29 +702,87 @@ async function selectVolumesMenu() {
 
   const infoRoom = termCols() - 10;
   const choices = volumes.map(v => {
-    // inquirer already draws the live tick state (◯/◉); a second static marker here
-    // used to contradict it (showed "□" next to a ticked "◉").
-    const info = `${v.path.padEnd(14)} ${String(v.size).padEnd(8)} ${String(v.mountpoint).padEnd(16)} ${v.ro} ${[v.label, v.model].filter(Boolean).join(' ').trim()}`.trim();
-    return { name: colors.optionNumber(truncate(info, infoRoom)), value: v.path, checked: v.selected };
+    // Rich line: path | partition size | company/disk | volume label | mount | ro
+    const company = v.company || [v.vendor, v.model || v.diskModel].filter(Boolean).join(' ').trim() || 'Unknown disk';
+    const diskSz = v.diskSize && v.diskSize !== v.size ? ` disk ${v.diskSize}` : '';
+    const volLabel = v.label ? `label="${v.label}"` : '';
+    const tran = v.transport ? v.transport : '';
+    const bits = [
+      v.path.padEnd(12),
+      String(v.size || '?').padEnd(7),
+      company.slice(0, 28),
+      diskSz,
+      volLabel,
+      String(v.mountpoint || '').slice(0, 14),
+      v.ro,
+      tran,
+    ].filter(Boolean).join('  ');
+    return { name: colors.optionNumber(truncate(bits, infoRoom)), value: v.path, checked: v.selected };
   });
+  // Cache details for main-menu display after confirm
+  sessionState._volumeCatalog = {};
+  volumes.forEach(v => { sessionState._volumeCatalog[v.path] = v; });
   choices.push(new inquirer.Separator());
+  // Last option confirms the selection. Must be reachable with arrow keys (pageSize large enough).
   choices.push({ name: colors.warning('← Back (keep current selection)'), value: '__back__' });
 
-  // ENTER confirms the ticked volumes. (It used to be necessary to tick a separate
-  // "Confirm selection" entry first; plain ENTER just re-opened the same list forever,
-  // so the user could not leave this screen.)
-  const ans = await safePrompt([{
-    type: 'checkbox',
-    name: 'picked',
-    message: colors.info('Select NTFS volumes (SPACE to tick, ENTER to confirm):'),
-    choices,
-    pageSize: 15,
-    loop: false,
-  }], 'volume selection');
+  // Confirmation rule:
+  // - Tick volume(s) with SPACE.
+  // - Navigate to "Back (keep current selection)", tick it with SPACE, then press ENTER
+  //   to confirm. Selected volumes are only applied when "__back__" is among the checked
+  //   items. This makes the last option the explicit confirmation step.
+  // - If ENTER is pressed without "__back__" checked, re-prompt with a clear message
+  //   so volumes are not silently dropped and the user can still reach the last option.
+  let confirmed = false;
+  let picked = [];
+  while (!confirmed) {
+    const ans = await safePrompt([{
+      type: 'checkbox',
+      name: 'picked',
+      message: colors.info('Select NTFS volumes (SPACE to tick volumes + Back, ENTER to confirm):'),
+      choices,
+      pageSize: Math.max(20, choices.length + 2),
+      loop: true,
+    }], 'volume selection');
 
-  const picked = (ans && ans.picked) || [];
-  if (picked.includes('__back__')) return { changed: false };
-  sessionState.selectedVolumes = picked.filter(x => !String(x).startsWith('__'));
+    picked = (ans && ans.picked) || [];
+    if (picked.includes('__back__')) {
+      confirmed = true;
+      break;
+    }
+    console.log(colors.warning('\n  To confirm, also tick "← Back (keep current selection)" then press ENTER.'));
+    console.log(colors.dim('  (Or tick Back alone to keep the previous selection and return.)\n'));
+    // Preserve ticks for the next prompt
+    choices.forEach(c => {
+      if (c && typeof c === 'object' && 'value' in c && c.value !== undefined) {
+        c.checked = picked.includes(c.value);
+      }
+    });
+  }
+
+  const volumesPicked = picked.filter(x => !String(x).startsWith('__'));
+  // Back alone = keep current selection unchanged
+  if (volumesPicked.length === 0 && picked.includes('__back__')) {
+    return { changed: false };
+  }
+  sessionState.selectedVolumes = volumesPicked;
+  const catalog = sessionState._volumeCatalog || {};
+  const details = {};
+  volumesPicked.forEach(path => {
+    const v = catalog[path] || { path };
+    details[path] = {
+      path,
+      size: v.size || '',
+      label: v.label || '',
+      company: v.company || v.diskModel || v.model || '',
+      model: v.model || v.diskModel || '',
+      vendor: v.vendor || v.diskVendor || '',
+      diskSize: v.diskSize || '',
+      diskName: v.diskName || '',
+      transport: v.transport || '',
+    };
+  });
+  sessionState.selectedVolumeDetails = details;
   return { changed: true };
 }
 
@@ -649,7 +807,7 @@ function printOutputBlock(text) {
 
 async function showResultScreen({ title, summaryLines = [], output = '', status = 'info', wait = true }) {
   clearScreen();
-  await drawHeader({ showVolumes: true, showMountingErrors: sessionState.showMountingErrors });
+  await drawHeader({ showVolumes: true, showMountingErrors: false });
   const color = status === 'success' ? 'green' : status === 'warning' ? 'yellow' : status === 'danger' ? 'red' : 'cyan';
   const icon = status === 'success' ? '✓' : status === 'warning' ? '⚠' : status === 'danger' ? '✗' : 'ℹ';
   const head = `${icon} ${title}`;
@@ -704,6 +862,197 @@ function requireRootMessage() {
 }
 
 // ============================================
+// SHARED REPAIR HELPERS
+// Used by menu fix functions to actually repair NTFS volumes safely and reliably.
+// ============================================
+
+function kernelSupportsNtfs3() {
+  try { return /\bntfs3\b/.test(fs.readFileSync('/proc/filesystems', 'utf8')); } catch (_) { return false; }
+}
+
+function getBlockDevReadOnly(volume) {
+  if (!commandExists('blockdev')) return null;
+  const r = runCommandCapture(`blockdev --getro ${shq(volume)} 2>/dev/null`, { timeout: 5000 });
+  return r.code === 0 ? /^1$/.test((r.output || '').trim()) : null;
+}
+
+// Read NTFS geometry from `ntfsinfo -m`: sector size (for badblocks -b), cluster size,
+// volume flags/state, and MFT/bitmap info. Safe read-only call.
+function getNtfsGeometry(volume) {
+  const geo = { sectorSize: 512, clusterSize: 4096, volumeFlags: '', volumeState: '', raw: '' };
+  if (!commandExists('ntfsinfo')) return geo;
+  const r = runCommandCapture(`${shq(resolveToolPath('ntfsinfo'))} -m ${shq(volume)} 2>&1 | head -80`, { timeout: 20000 });
+  geo.raw = r.output || '';
+  const get = (label) => {
+    const m = geo.raw.match(new RegExp('^\\s*' + escapeRegExp(label) + ':\\s*(.+)$', 'im'));
+    return m ? m[1].trim() : '';
+  };
+  const sec = parseInt(get('Sector Size'), 10);
+  const clu = parseInt(get('Cluster Size'), 10);
+  if (Number.isFinite(sec) && sec >= 512 && sec <= 65536 && (sec & (sec - 1)) === 0) geo.sectorSize = sec;
+  if (Number.isFinite(clu) && clu >= 512 && clu <= 1048576) geo.clusterSize = clu;
+  geo.volumeFlags = get('Volume Flags');
+  geo.volumeState = get('Volume State');
+  return geo;
+}
+
+// Detect real dirty/hibernation/chkdsk signals without false positives on healthy output
+// ("Processing of $MFT and $MFTMirr completed successfully", "NTFS partition was processed successfully").
+function detectNtfsIssues(text) {
+  const t = String(text || '');
+  return {
+    dirty: /\b(dirty|unclean)\b/i.test(t) && !/(not dirty|no dirty|dirty flag cleared|cleared dirty flag)/i.test(t),
+    hiber: /hibernat|hiberfil|\bfast startup\b/i.test(t),
+    chkdsk: /\bchkdsk\b/i.test(t),
+    integrity: INTEGRITY_RE.test(t),
+  };
+}
+
+// Definitive mountability check via ntfs-3g.probe (RO + RW); falls back to a real
+// temporary RO/RW mount + write test when the probe is unavailable.
+// Returns { ro, rw, write, detail }.
+async function probeNtfsMountability(volume, { withWriteTest = true } = {}) {
+  const v = shq(volume);
+  const res = { ro: false, rw: false, write: false, detail: '' };
+  const probeBin = resolveToolPath('ntfs-3g.probe');
+  if (commandExists('ntfs-3g.probe')) {
+    const roR = await runCommandAsync(`${shq(probeBin)} --readonly ${v} 2>&1; echo EC:$?`, { timeout: 60000 });
+    const rwR = await runCommandAsync(`${shq(probeBin)} --readwrite ${v} 2>&1; echo EC:$?`, { timeout: 60000 });
+    res.ro = /EC:0/.test(roR.output || '');
+    res.rw = /EC:0/.test(rwR.output || '');
+    res.detail = `probe ro=${res.ro} rw=${res.rw}`;
+    if (res.rw && withWriteTest && isRoot() && !getMountInfo(volume).mounted) {
+      const mp = fs.mkdtempSync(path.join(os.tmpdir(), 'ntfsrepair-probe-'));
+      const mq = shq(mp);
+      const mnt = ntfs3gBinMountCommand(volume, mq, 'rw,force,remove_hiberfile');
+      const wr = await runCommandAsync(
+        `(${mnt}) 2>&1; echo EC:$?; touch ${mq}/.ntfsrepair_probe_w 2>&1; echo WRITE_EC:$?; rm -f ${mq}/.ntfsrepair_probe_w 2>&1; umount ${mq} 2>&1 || umount -l ${mq} 2>&1 || true`,
+        { timeout: 90000 }
+      );
+      res.write = /WRITE_EC:0/.test(wr.output || '');
+      res.detail += ` write=${res.write}`;
+      try { fs.rmdirSync(mp); } catch (_) {}
+    } else if (res.rw) {
+      res.write = res.rw;
+    }
+    return res;
+  }
+
+  // Fallback: actual temporary mount test
+  if (!isRoot()) { res.detail = 'root required for mountability test'; return res; }
+  const mp = fs.mkdtempSync(path.join(os.tmpdir(), 'ntfsrepair-mntprobe-'));
+  const mq = shq(mp);
+  const ro = await runCommandAsync(`(${ntfs3gBinMountCommand(volume, mq, 'ro')}) 2>&1; echo EC:$?; umount ${mq} 2>&1 || true`, { timeout: 45000 });
+  res.ro = /EC:0/.test(ro.output || '');
+  const rw = await runCommandAsync(
+    `(${ntfs3gBinMountCommand(volume, mq, 'rw,force,remove_hiberfile')}) 2>&1; echo EC:$?; ` +
+    `touch ${mq}/.ntfsrepair_probe_w 2>&1; echo WRITE_EC:$?; rm -f ${mq}/.ntfsrepair_probe_w 2>&1; umount ${mq} 2>&1 || true`,
+    { timeout: 90000 }
+  );
+  res.rw = /EC:0/.test(rw.output || '');
+  res.write = /WRITE_EC:0/.test(rw.output || '');
+  res.detail = `mount ro=${res.ro} rw=${res.rw} write=${res.write}`;
+  try { fs.rmdirSync(mp); } catch (_) {}
+  return res;
+}
+
+// Build the best available mount command for a volume (prefer ntfs-3g when kernel ntfs3
+// is unavailable; kernel ntfs3 first when the module is actually loaded).
+function ntfs3gBinMountCommand(volume, mountQuoted, opts) {
+  const v = shq(volume);
+  const ntfs3g = resolveToolPath('ntfs-3g');
+  const useNtfs3g = ntfs3g && commandExists('ntfs-3g');
+  if (useNtfs3g) {
+    return `${shq(ntfs3g)} -o ${opts} ${v} ${mountQuoted}`;
+  }
+  const kOpts = opts.split(',').filter(o => o !== 'remove_hiberfile' && o !== 'allow_other' && o !== 'windows_names').join(',');
+  return `mount -t ntfs3 -o ${kOpts || 'rw'} ${v} ${mountQuoted}`;
+}
+
+// Bring a volume offline before any write-stage repair so ntfsfix never writes to a
+// mounted NTFS (which can corrupt metadata). Returns { mounted, mountpoint, blockRo }.
+async function bringVolumeOffline(volume, { aggressive = false, log = null } = {}) {
+  const append = log || (() => {});
+  const vq = shq(volume);
+  await runCommandAsync('sync', { timeout: 15000 });
+  const blockRo = getBlockDevReadOnly(volume);
+  if (blockRo && isRoot()) {
+    const clr = await runCommandAsync(`blockdev --setrw ${vq} 2>&1`, { timeout: 10000 });
+    append(`blockdev --setrw ${vq}: ${clr.code === 0 ? 'cleared RO block flag' : (clr.output || 'failed')}`);
+  }
+  let mi = getMountInfo(volume);
+  if (!mi.mounted) return { mounted: false, mountpoint: '', blockRo };
+
+  const mp = mi.mountpoint ? shq(mi.mountpoint) : '';
+  const tries = [
+    mp ? `umount ${mp} 2>&1` : null,
+    `umount ${vq} 2>&1`,
+    `fuser -vkm ${vq} 2>&1 || true`,
+    mp ? `fuser -vkm ${mp} 2>&1 || true` : null,
+    `udisksctl unmount -b ${vq} 2>&1 || true`,
+    `umount -l ${vq} 2>&1`,
+    aggressive ? `umount -f ${vq} 2>&1 || true` : null,
+  ].filter(Boolean);
+  for (const c of tries) {
+    const r = await runCommandAsync(c, { timeout: 25000 });
+    if (r.output && r.output.trim()) append(r.output.trim());
+    mi = getMountInfo(volume);
+    if (!mi.mounted) break;
+  }
+  await runCommandAsync('sync', { timeout: 10000 });
+  mi = getMountInfo(volume);
+  append(mi.mounted
+    ? 'WARNING: volume is still mounted — write stages are SKIPPED to protect NTFS metadata. Close file managers and retry.'
+    : 'Volume offline — safe for write-stage repairs.');
+  return { mounted: mi.mounted, mountpoint: mi.mountpoint || '', blockRo };
+}
+
+// Remove Windows hibernation/Fast Startup lock via ntfs-3g remove_hiberfile, then
+// replay journal and clear the dirty flag. Returns true when a cleanup cycle succeeded.
+async function removeHibernationAndReplay(volume, { log = null } = {}) {
+  const append = log || (() => {});
+  const ntfs3g = resolveToolPath('ntfs-3g');
+  const ntfsfix = shq(resolveToolPath('ntfsfix'));
+  const vq = shq(volume);
+  if (!ntfs3g || !commandExists('ntfs-3g') || !isRoot() || getMountInfo(volume).mounted) return false;
+  const mp = fs.mkdtempSync(path.join(os.tmpdir(), 'ntfsrepair-hiber-'));
+  const mq = shq(mp);
+  const attempts = [
+    ntfs3gBinMountCommand(volume, mq, 'rw,remove_hiberfile,force,recover'),
+    ntfs3gBinMountCommand(volume, mq, 'rw,remove_hiberfile,force'),
+    ntfs3gBinMountCommand(volume, mq, 'rw,remove_hiberfile'),
+    ntfs3gBinMountCommand(volume, mq, 'rw,force,recover'),
+  ];
+  let ok = false;
+  for (const cmd of attempts) {
+    append(`$ ${cmd}`);
+    const mr = await runCommandAsync(`(${cmd}) 2>&1; echo EC:$?`, { timeout: 90000 });
+    append(mr.output || '(no output)');
+    if (/EC:0/.test(mr.output || '') || getMountInfo(volume).mounted) {
+      ok = true;
+      const clean = await runCommandAsync(
+        `rm -f ${mq}/hiberfil.sys ${mq}/Hiberfil.sys 2>&1 || true; sync; ` +
+        `umount ${mq} 2>&1 || umount -l ${mq} 2>&1 || true`,
+        { timeout: 90000 }
+      );
+      if (clean.output && clean.output.trim()) append(clean.output.trim());
+      append('Hibernation file removed and journal replayed.');
+      break;
+    }
+  }
+  try { fs.rmdirSync(mp); } catch (_) {}
+  if (getMountInfo(volume).mounted) {
+    await runCommandAsync(`umount ${vq} 2>&1 || umount -l ${vq} 2>&1 || true`, { timeout: 20000 });
+  }
+  if (ok && !getMountInfo(volume).mounted) {
+    const d = await runCommandAsync(`${ntfsfix} -d ${shq(volume)} 2>&1`, { timeout: 90000 });
+    append(`$ ${ntfsfix} -d ${shq(volume)}`);
+    append(d.output || '(no output)');
+  }
+  return ok;
+}
+
+// ============================================
 // OPTION 4: MOUNTING ERRORS CHECK (IMPROVED)
 // ============================================
 
@@ -742,17 +1091,18 @@ async function checkMountingErrorsForVolume(volume) {
   const dmesgRaw = (await runCommandAsync('dmesg -T 2>&1', { timeout: 15000 })).output;
   const journalRaw = (await runCommandAsync('journalctl -k --no-pager -n 300 2>&1', { timeout: 15000 })).output;
   const probe = commandExists('ntfs-3g.probe')
-    ? `${shq(resolveToolPath('ntfs-3g.probe'))} --readonly ${v} 2>&1; echo "PROBE_EXIT:$?"`
+    ? `${shq(resolveToolPath('ntfs-3g.probe'))} --readonly ${v} 2>&1; echo "PROBE_RO_EXIT:$?"; ${shq(resolveToolPath('ntfs-3g.probe'))} --readwrite ${v} 2>&1; echo "PROBE_RW_EXIT:$?"`
     : 'echo "ntfs-3g.probe not available"';
 
   const checks = [
     { label: 'Mount status (findmnt)', cmd: `findmnt -n -o TARGET,FSTYPE,OPTIONS,SOURCE ${v} 2>&1 || echo "NOT_MOUNTED"` },
+    { label: 'Block device RO flag (blockdev)', cmd: commandExists('blockdev') ? `blockdev --getro ${v} 2>&1` : 'echo "blockdev not available"' },
     { label: 'Mount table (mount)', cmd: `mount 2>&1 | grep -E ${shq(volume + '|' + shortName)} || echo "NOT_IN_MOUNT_TABLE"` },
     { label: 'Block device info (lsblk)', cmd: `lsblk -o NAME,PATH,FSTYPE,SIZE,RO,MOUNTPOINTS,LABEL,UUID,MODEL ${v} 2>&1` },
     { label: 'Filesystem signature (blkid)', cmd: `blkid -o full ${v} 2>&1 || blkid ${v} 2>&1` },
     { label: 'Partition/filesystem state (ntfsfix -n)', cmd: `${ntfsfix} -n ${v} 2>&1 || echo "ntfsfix not available or failed"` },
     { label: 'NTFS metadata summary (ntfsinfo -m)', cmd: ntfsinfoCmd(volume, 60) },
-    { label: 'NTFS-3G probe (readonly)', cmd: probe },
+    { label: 'NTFS-3G probe (readonly + readwrite)', cmd: probe },
     { label: 'Kernel messages (dmesg, NTFS/device)', text: filterLogLines(dmesgRaw, devRe, 'No dmesg NTFS/device entries') },
     { label: 'Kernel errors/warnings (filtered)', text: filterLogLines(dmesgRaw, { test: (l) => devRe.test(l) && errRe.test(l) }, 'No filtered kernel errors/warnings') },
     { label: 'Journal (kernel, recent)', text: filterLogLines(journalRaw, devRe, 'No journal NTFS/device entries') },
@@ -777,6 +1127,9 @@ async function checkMountingErrorsForVolume(volume) {
     if (check.label === 'Mount status (findmnt)') {
       if (text.includes('NOT_MOUNTED') || text === '(no output)') addIssue('Volume is not currently mounted.');
       if (text.split(/\s+/).some(isReadOnlyOptions) || /read-only/.test(low)) addIssue('Volume is mounted read-only (ro).');
+    }
+    if (check.label === 'Block device RO flag (blockdev)' && /^1$/.test(text)) {
+      addIssue('Block device itself has the read-only flag set (blockdev --setrw may be needed).');
     }
     if (/not_mounted|not_in_mount_table/.test(low) && /cannot|error|fail/.test(low)) addIssue(`${check.label}: mount-related errors reported.`);
     if (/dirty|unclean|chkdsk/.test(low)) addIssue('NTFS dirty/unclean state detected (Windows chkdsk or ntfsfix may be needed).');
@@ -807,8 +1160,7 @@ function collectVolumeListOrPrompt() {
 }
 
 async function runCommandWithProgress(label, cmd, timeout = 120000) {
-  const showReport = !/mounting errors/i.test(label) && sessionState.showMountingErrors;
-  const r = await runWithProgress(label, () => runCommandAsync(cmd, { timeout }), { showMountingErrors: showReport });
+  const r = await runWithProgress(label, () => runCommandAsync(cmd, { timeout }), { showMountingErrors: false });
   return { code: r.code, output: r.output };
 }
 
@@ -825,7 +1177,7 @@ async function executeVolumeOperation(optionId) {
   }
 
   const rootMsg = requireRootMessage();
-  if (rootMsg && [2,5,6,7,8,9,10,15].includes(optionId)) {
+  if (rootMsg && [2,5,6,7,8,9,10,15,16,17].includes(optionId)) {
     // allow continuing but warn in output; some checks still useful
   }
 
@@ -882,7 +1234,7 @@ async function executeVolumeOperation(optionId) {
       status: overallStatus === 'success' ? 'info' : overallStatus,
       summaryLines: [
         ...summary,
-        'Results are now shown in the main menu under "MOUNTING ERRORS REPORT (Option 4)".',
+        'Full report is above. Main menu stays clean (one-line notice only).',
         'Re-run option 4 any time to refresh the report.',
       ],
       output: combinedOutput.trim(),
@@ -900,7 +1252,9 @@ async function executeVolumeOperation(optionId) {
     8: '$Bitmap repair attempt completed',
     9: '$LogFile fix attempt completed',
     10: 'Dirty flag clear attempt completed',
-    15: 'DD bad-block operation completed',
+    15: 'chkdsk NTFS fix (beta) completed',
+    16: 'DD bad-block operation completed',
+    17: 'Force mount completed',
   };
 
   await showResultScreen({
@@ -934,91 +1288,778 @@ async function runSingleVolumeOperation(optionId, volume, mountInfo) {
     return r;
   };
 
-  if (optionId === 2) { // auto-fix
-    if (mountInfo.mounted) append(needUnmountWarn('Auto-fix (ntfsfix writes)'));
-    const r1 = await run('Auto-fix: clear dirty flag', `${ntfsfix} -d ${vq}`);
-    const r2 = await run('Auto-fix: clear bad sectors list', `${ntfsfix} -b ${vq}`);
-    const r3 = await run('Post-check (read-only)', `${ntfsfix} -n ${vq}`);
-    const status = (r1.code === 0 || r2.code === 0) ? (mountInfo.mounted ? 'warning' : 'success') : 'warning';
-    return { status, summary: `auto-fix attempted (codes ${r1.code},${r2.code},${r3.code})`, output: out };
+  const geometry = getNtfsGeometry(volume);
+  append(`NTFS geometry: sector=${geometry.sectorSize} cluster=${geometry.clusterSize} flags=${geometry.volumeFlags || 'n/a'} state=${geometry.volumeState || 'n/a'}`);
+  append('');
+
+  const goOffline = async (label, aggressive = false) => {
+    append(`--- Preparing offline for ${label} ---`);
+    const off = await bringVolumeOffline(volume, { aggressive, log: append });
+    append('');
+    return off;
+  };
+
+  const repairPasses = async (label, { passes = 3, clearBadSectors = true } = {}) => {
+    const codes = [];
+    let clean = false;
+    for (let pass = 1; pass <= passes; pass++) {
+      append(`--- ${label}: repair pass ${pass}/${passes} ---`);
+      const fix = await run(`${label}: ntfsfix (journal replay + fundamental fix)`, `${ntfsfix} ${vq}`, 300000);
+      const d = await run(`${label}: ntfsfix -d (clear dirty flag)`, `${ntfsfix} -d ${vq}`, 90000);
+      codes.push(fix.code, d.code);
+      if (clearBadSectors && pass === 1) {
+        const b = await run(`${label}: ntfsfix -b (clear bad-sector list)`, `${ntfsfix} -b ${vq}`, 180000);
+        codes.push(b.code);
+      }
+      const chk = await run(`${label}: verify state (ntfsfix -n)`, `${ntfsfix} -n ${vq}`, 120000);
+      const iss = detectNtfsIssues(chk.output);
+      if (!iss.dirty && !iss.hiber && !iss.chkdsk && !iss.integrity && (fix.code === 0 || d.code === 0)) {
+        clean = true;
+        append(`${label}: clean after pass ${pass}.`);
+        append('');
+        break;
+      }
+      append(`${label}: still inconsistent after pass ${pass}; continuing.`);
+      append('');
+    }
+    return { codes, clean };
+  };
+
+  const verifyRw = async (label) => {
+    const p = await probeNtfsMountability(volume);
+    append(`--- ${label}: mountability / write verification ---`);
+    append(p.detail || '(no probe output)');
+    append('');
+    return p;
+  };
+
+  if (optionId === 2) { // auto-fix — full safe automatic kit
+    append('=== AUTO-FIX (safe automatic NTFS kit) ===');
+    append('Sequence: offline → diagnose → multi-pass ntfsfix → dirty/bad-sector clear →');
+    append('hibernation cleanup + journal replay → RW verify → post-check.');
+    append('');
+    const off = await goOffline('Auto-fix');
+    const r0 = await run('Auto-fix: diagnose (ntfsfix -n)', `${ntfsfix} -n ${vq}`, 180000);
+    let codes = [r0.code];
+    let probe = { ro: false, rw: false, write: false };
+    let hiberOk = false;
+    if (!off.mounted) {
+      const rp = await repairPasses('Auto-fix', { passes: 3 });
+      codes = codes.concat(rp.codes);
+      append('--- Auto-fix: hibernation / journal replay cycle ---');
+      hiberOk = await removeHibernationAndReplay(volume, { log: append });
+      const d = await run('Auto-fix: post-hiber dirty clear', `${ntfsfix} -d ${vq}`, 90000);
+      codes.push(d.code);
+      probe = await verifyRw('Auto-fix');
+      // If probe says writable, also confirm a real mount + write test
+      if (probe.rw && isRoot() && !getMountInfo(volume).mounted) {
+        const mp = fs.mkdtempSync(path.join(os.tmpdir(), 'ntfsrepair-afv-'));
+        const mq = shq(mp);
+        const cmd = `${ntfs3gBinMountCommand(volume, mq, 'rw,remove_hiberfile,force')} 2>&1; echo EC:$?; touch ${mq}/.af_wtest 2>&1; echo W:$?; rm -f ${mq}/.af_wtest 2>&1; umount ${mq} 2>&1 || umount -l ${mq} 2>&1 || true`;
+        const v = await run('Auto-fix: RW mount + write verify', cmd, 90000);
+        probe.write = /EC:0/.test(v.output || '') && /W:0/.test(v.output || '');
+        try { fs.rmdirSync(mp); } catch (_) {}
+      }
+    } else {
+      append('Write stages skipped (volume still mounted).');
+      append('');
+    }
+    const rN = await run('Auto-fix: post-check (ntfsfix -n)', `${ntfsfix} -n ${vq}`, 120000);
+    const iss = detectNtfsIssues(rN.output);
+    const ok = !off.mounted && probe.write && !iss.dirty && !iss.hiber && !iss.integrity;
+    append(`Auto-fix summary: codes=${codes.join(',')} dirty=${iss.dirty} hiber=${iss.hiber} hiberCleanup=${hiberOk} rw=${probe.write}`);
+    return {
+      status: ok ? 'success' : 'warning',
+      summary: ok ? 'auto-fix OK — volume mounts read/write' : `auto-fix attempted (dirty=${iss.dirty}, rw=${probe.write})`,
+      output: out,
+    };
   }
 
-  if (optionId === 3) { // integrity check
-    const r1 = await run('Integrity check: ntfsfix dry-run', `${ntfsfix} -n ${vq}`);
-    const r2 = await run('Integrity check: ntfsinfo summary', ntfsinfoCmd(volume, 80));
-    const issues = /error|corrupt|damaged|inconsisten|dirty|chkdsk/i.test((r1.output||'') + '\n' + (r2.output||''));
-    return { status: issues ? 'warning' : 'success', summary: issues ? 'potential issues found in diagnostics' : 'no obvious issues reported', output: out };
+  if (optionId === 3) { // integrity check (read-only)
+    append('=== FILESYSTEM INTEGRITY CHECK (read-only) ===');
+    const r1 = await run('Integrity check: ntfsfix -n', `${ntfsfix} -n ${vq}`, 180000);
+    const r2 = await run('Integrity check: ntfsinfo -m', ntfsinfoCmd(volume, 120), 30000);
+    const r3 = commandExists('ntfsinfo')
+      ? await run('Integrity check: MFT record 0 (ntfsinfo -f 0)', `${shq(resolveToolPath('ntfsinfo'))} -f 0 ${vq} 2>&1 | head -60`, 30000)
+      : null;
+    const probe = await probeNtfsMountability(volume, { withWriteTest: false });
+    const iss = detectNtfsIssues((r1.output || '') + '\n' + (r2.output || '') + '\n' + ((r3 && r3.output) || ''));
+    const mftOk = /Processing of \$MFT and \$MFTMirr completed successfully/i.test(r1.output || '');
+    const bad = iss.dirty || iss.hiber || iss.chkdsk || iss.integrity || !mftOk || !probe.ro;
+    append(`Integrity summary: MFT/MFTMirr=${mftOk ? 'OK' : 'CHECK'} dirty=${iss.dirty} hiber=${iss.hiber} chkdsk=${iss.chkdsk} probeRO=${probe.ro}`);
+    return {
+      status: bad ? 'warning' : 'success',
+      summary: bad ? 'potential NTFS issues found in diagnostics' : 'NTFS integrity looks healthy',
+      output: out,
+    };
   }
 
   if (optionId === 5) { // fix read-only mount
-    if (mountInfo.mounted && !ro) append('Volume is currently mounted read-write; read-only fix may not be necessary.');
-    if (mountInfo.mounted) append('If Windows Fast Startup/hibernation is enabled, fully shut down Windows (not restart) or disable Fast Startup, then retry.');
-    const r1 = await run('Clear dirty flag / hibernation markers (ntfsfix -d)', `${ntfsfix} -d ${vq}`);
-    const r2 = await run('Recheck state', `${ntfsfix} -n ${vq}`);
-    if (mountInfo.mounted) {
+    append('=== FIX READ-ONLY MOUNT ===');
+    const blockRo = getBlockDevReadOnly(volume);
+    append(`Block device RO flag: ${blockRo === null ? 'unavailable' : (blockRo ? 'YES (read-only)' : 'no')}`);
+    if (blockRo && isRoot()) {
+      await run('Clear block device RO flag (blockdev --setrw)', `blockdev --setrw ${vq} 2>&1`, 10000);
+    }
+    const off = await goOffline('Read-only mount fix');
+    const rDiag = await run('Diagnose dirty / hiber state (ntfsfix -n)', `${ntfsfix} -n ${vq}`, 120000);
+    const iss = detectNtfsIssues(rDiag.output);
+    let r1 = { code: -1, output: '' };
+    let hiberOk = false;
+    if (!off.mounted) {
+      r1 = await run('Clear dirty flag (ntfsfix -d)', `${ntfsfix} -d ${vq}`, 90000);
+      const rj = await run('Replay NTFS journal (ntfsfix)', `${ntfsfix} ${vq}`, 300000);
+      if (iss.hiber || iss.dirty || iss.chkdsk) {
+        append('--- Hibernation / journal replay cleanup ---');
+        hiberOk = await removeHibernationAndReplay(volume, { log: append });
+      }
+    } else {
+      append('Write repair skipped while mounted (safest method: close programs, unmount, re-run).');
+      append(`  sudo umount ${shq(off.mountpoint || volume)}`);
+    }
+    const r2 = await run('Recheck state (ntfsfix -n)', `${ntfsfix} -n ${vq}`, 120000);
+    const iss2 = detectNtfsIssues(r2.output);
+    const probe = await verifyRw('Read-only mount fix');
+    if (off.mounted) {
       append('Mount remount hint (if appropriate):');
-      append(`  sudo mount -o remount,rw ${mountInfo.mountpoint || volume}`);
+      append(`  sudo mount -o remount,rw ${shq(off.mountpoint || volume)}`);
     } else {
       append('Mount hint:');
-      append(`  sudo mkdir -p /mnt/ntfs && sudo mount -t ntfs3 ${volume} /mnt/ntfs  (or ntfs-3g)`);
+      append(`  sudo mkdir -p /mnt/ntfs && sudo ${resolveToolPath('ntfs-3g')} -o rw ${volume} /mnt/ntfs`);
     }
-    const status = r1.code === 0 ? (mountInfo.mounted ? 'warning' : 'success') : 'warning';
-    return { status, summary: `read-only fix attempted (code ${r1.code})`, output: out };
+    const ok = !off.mounted && probe.rw && !iss2.dirty && !iss2.hiber;
+    return {
+      status: ok ? 'success' : 'warning',
+      summary: ok ? 'read-only mount fixed — RW verified' : `read-only fix attempted (rw=${probe.rw}, dirty=${iss2.dirty})`,
+      output: out,
+    };
   }
 
-  if (optionId === 6) { // bad blocks scan/fix
-    if (mountInfo.mounted) append(needUnmountWarn('Bad blocks scan'));
-    append('Note: badblocks scans for bad sectors. This option performs a READ-ONLY scan by default for safety.');
-    append('Destructive/non-destructive write tests and block remapping depend on device/filesystem and can cause data loss if misused.');
-    const r1 = await run('Bad blocks read-only scan', `${badblocks} -sv ${vq}`, 600000);
-    append('If bad blocks are found, use option 15 for guided targeted dd overwrite ONLY if you understand the data-loss risk and have backups.');
-    const found = /bad blocks?/i.test(r1.output || '') && !/Pass completed, 0 bad blocks found/i.test(r1.output || '');
-    return { status: r1.code === 0 ? (found ? 'warning' : 'success') : 'warning', summary: found ? 'bad blocks may have been reported' : `scan finished (code ${r1.code})`, output: out };
+  if (optionId === 6) { // bad blocks fix — geometry-aware surface scan + NTFS bad-cluster helpers
+    append('=== BAD BLOCKS FIX (read-only scan + NTFS helpers) ===');
+    append(`Using sector size ${geometry.sectorSize} for badblocks -b (accurate block addressing).`);
+    append('');
+    append('Note: run on an unmounted volume for safe NTFS write helpers.');
+    append('');
+    const r1 = await run('Bad blocks read-only scan (badblocks -sv -b ' + geometry.sectorSize + ')',
+      `${badblocks} -sv -b ${geometry.sectorSize} ${vq}`, 600000);
+    const foundBad = /bad blocks?/i.test(r1.output || '') && !/0 bad blocks found|Pass completed, 0 bad blocks found/i.test(r1.output || '');
+    const off = await goOffline('Bad blocks NTFS helpers');
+    append('--- NTFS repair helpers (ntfsfix) ---');
+    const r2 = await run('ntfsfix -n (read-only check)', `${ntfsfix} -n ${vq}`, 120000);
+    let r3 = { code: -1 }, r4 = { code: -1 }, r5 = { code: -1 };
+    let probe = { ro: false, rw: false, write: false };
+    if (!off.mounted) {
+      r3 = await run('ntfsfix -b (clear bad sector list)', `${ntfsfix} -b ${vq}`, 180000);
+      r4 = await run('ntfsfix -d (clear dirty flag)', `${ntfsfix} -d ${vq}`, 90000);
+      r5 = await run('ntfsfix (journal replay / fundamental fix)', `${ntfsfix} ${vq}`, 300000);
+      probe = await verifyRw('Bad blocks fix');
+    }
+    if (commandExists('smartctl')) {
+      append('--- SMART disk health (if available) ---');
+      const disk = volume.replace(/[0-9]+$/, '').replace(/p$/, '');
+      const sm = await runCommandAsync(`smartctl -H ${shq(disk)} 2>&1`, { timeout: 15000 });
+      append(sm.output || '(no SMART data)');
+      append('');
+    }
+    append('--- Guidance ---');
+    if (foundBad) {
+      append('Bad blocks were reported by the scan.');
+      append('  • Back up important data immediately; check SMART health (smartctl -a).');
+      append('  • For full sector remapping use Windows: chkdsk X: /f /r');
+      append('  • Option 16 can guide targeted dd writes ONLY with backups and data-loss awareness.');
+    } else {
+      append('No bad blocks reported by the read-only scan (or scan did not complete).');
+      append('If Windows still reports bad sectors, run chkdsk /f /r from Windows for cluster remapping.');
+    }
+    append('Always keep backups before any write-level repair.');
+    const anyWarn = foundBad || r1.code !== 0 || r3.code !== 0 || off.mounted;
+    return {
+      status: anyWarn ? 'warning' : 'success',
+      summary: foundBad
+        ? 'bad blocks reported — NTFS helpers run; prefer Windows chkdsk /r for remapping'
+        : `bad-blocks kit finished (scan=${r1.code}, ntfsfix -b=${r3.code}, rw=${probe.write})`,
+      output: out,
+    };
   }
 
-  if (optionId === 7) { // repair MFT (best effort / diagnostics)
-    append('ntfsfix provides limited repair capabilities; full MFT repair often requires Windows chkdsk.');
-    const r1 = await run('Best-effort NTFS fix pass', `${ntfsfix} -d ${vq}`);
-    const r2 = await run('MFT/volume metadata summary', ntfsinfoCmd(volume, 120));
+  if (optionId === 7) { // repair MFT — journal replay + MFT/MFTMirr diagnostics + dirty clear
+    append('=== REPAIR MFT (best effort / diagnostics) ===');
+    append('ntfsfix can replay the journal and check $MFT/$MFTMirr; full MFT rebuild requires Windows chkdsk.');
+    append('');
+    const off = await goOffline('MFT repair');
+    const r1 = await run('MFT check (ntfsfix -n)', `${ntfsfix} -n ${vq}`, 180000);
+    const before = await run('MFT metadata summary (before)', ntfsinfoCmd(volume, 120), 30000);
+    if (commandExists('ntfsinfo')) {
+      await run('MFT record 0 (ntfsinfo -f 0)', `${shq(resolveToolPath('ntfsinfo'))} -f 0 ${vq} 2>&1 | head -60`, 30000);
+    }
+    let fix = { code: -1 }, dirty = { code: -1 };
+    let probe = { ro: false, rw: false, write: false };
+    if (!off.mounted) {
+      fix = await run('MFT journal replay + fundamental fix (ntfsfix)', `${ntfsfix} ${vq}`, 300000);
+      dirty = await run('Clear dirty flag (ntfsfix -d)', `${ntfsfix} -d ${vq}`, 90000);
+      await removeHibernationAndReplay(volume, { log: append });
+      await run('MFT metadata summary (after)', ntfsinfoCmd(volume, 120), 30000);
+      probe = await verifyRw('MFT repair');
+    }
+    const iss = detectNtfsIssues(r1.output);
+    const mftOk = /Processing of \$MFT and \$MFTMirr completed successfully/i.test(r1.output || '');
     append('Recommended if corruption persists: run "chkdsk /f /r X:" from Windows on this volume.');
-    const status = (r1.code === 0 ? 'warning' : 'warning');
-    return { status, summary: 'MFT diagnostics/best-effort steps completed', output: out + (r2 ? '' : '') };
+    return {
+      status: (mftOk && !iss.integrity && probe.write) ? 'success' : 'warning',
+      summary: `MFT diagnostics/repair done (MFT=${mftOk ? 'OK' : 'CHECK'}, rw=${probe.write})`,
+      output: out,
+    };
   }
 
-  if (optionId === 8) { // rebuild $Bitmap (best effort)
-    append('ntfsfix can clear the bad sector list (-b), which is related to cluster allocation tracking; full $Bitmap rebuild may require chkdsk.');
-    const r1 = await run('Clear bad sectors list (ntfsfix -b)', `${ntfsfix} -b ${vq}`);
-    const r2 = await run('Post-check', `${ntfsfix} -n ${vq}`);
-    return { status: r1.code === 0 ? 'warning' : 'warning', summary: `bitmap-related fix attempted (code ${r1.code})`, output: out };
+  if (optionId === 8) { // rebuild $Bitmap — bad-sector list + cluster allocation state
+    append('=== REBUILD $BITMAP (best effort) ===');
+    append('ntfsfix -b clears the bad sector list; journal replay lets the NTFS driver reconcile cluster usage.');
+    append('Full $Bitmap reconstruction requires Windows chkdsk.');
+    append('');
+    const off = await goOffline('$Bitmap repair');
+    const r0 = await run('Bitmap/bad-sector check (ntfsfix -n)', `${ntfsfix} -n ${vq}`, 120000);
+    let r1 = { code: -1 }, r2 = { code: -1 }, r3 = { code: -1 };
+    let probe = { ro: false, rw: false, write: false };
+    if (!off.mounted) {
+      r1 = await run('Clear bad sector list (ntfsfix -b)', `${ntfsfix} -b ${vq}`, 180000);
+      r2 = await run('Journal replay + fundamental fix (ntfsfix)', `${ntfsfix} ${vq}`, 300000);
+      r3 = await run('Clear dirty flag (ntfsfix -d)', `${ntfsfix} -d ${vq}`, 90000);
+      await removeHibernationAndReplay(volume, { log: append });
+      await run('Bitmap info (ntfsinfo -m)', ntfsinfoCmd(volume, 60), 30000);
+      probe = await verifyRw('$Bitmap repair');
+    }
+    return {
+      status: (!off.mounted && r1.code === 0 && probe.write) ? 'success' : 'warning',
+      summary: `bitmap-related fix attempted (code ${r1.code}, rw=${probe.write})`,
+      output: out,
+    };
   }
 
-  if (optionId === 9) { // fix $LogFile (best effort)
-    append('ntfsfix can schedule/perform log replay and clear dirty state in common cases; it does not expose a separate standard -l flag on all builds.');
-    const r1 = await run('Fix journal/log-related state (ntfsfix -d)', `${ntfsfix} -d ${vq}`);
-    const r2 = await run('Post-check', `${ntfsfix} -n ${vq}`);
+  if (optionId === 9) { // fix $LogFile — journal replay via ntfsfix + ntfs-3g recover
+    append('=== FIX $LOGFILE (journal / dirty-state repair) ===');
+    append('ntfsfix replays the journal and clears the dirty flag; ntfs-3g recover finalizes $LogFile state.');
+    append('');
+    const off = await goOffline('$LogFile repair');
+    const r0 = await run('Journal state check (ntfsfix -n)', `${ntfsfix} -n ${vq}`, 120000);
+    let r1 = { code: -1 }, r2 = { code: -1 };
+    let hiberOk = false, probe = { ro: false, rw: false, write: false };
+    if (!off.mounted) {
+      r1 = await run('Replay journal / fix $LogFile (ntfsfix)', `${ntfsfix} ${vq}`, 300000);
+      r2 = await run('Clear dirty flag (ntfsfix -d)', `${ntfsfix} -d ${vq}`, 90000);
+      hiberOk = await removeHibernationAndReplay(volume, { log: append });
+      probe = await verifyRw('$LogFile repair');
+    }
+    const rN = await run('Post-check (ntfsfix -n)', `${ntfsfix} -n ${vq}`, 120000);
+    const iss = detectNtfsIssues(rN.output);
     append('If log corruption persists, back up data and run Windows chkdsk.');
-    return { status: r1.code === 0 ? 'warning' : 'warning', summary: `$LogFile/dirty-state fix attempted (code ${r1.code})`, output: out };
+    return {
+      status: (!off.mounted && !iss.dirty && probe.write) ? 'success' : 'warning',
+      summary: `$LogFile/dirty-state fix attempted (code ${r1.code}, dirty=${iss.dirty}, rw=${probe.write})`,
+      output: out,
+    };
   }
 
-  if (optionId === 10) { // clear dirty flag
-    const r1 = await run('Clear dirty flag', `${ntfsfix} -d ${vq}`);
-    const r2 = await run('Post-check', `${ntfsfix} -n ${vq}`);
-    return { status: r1.code === 0 ? 'success' : 'warning', summary: `dirty flag clear attempted (code ${r1.code})`, output: out };
+  if (optionId === 10) { // clear dirty flag — offline, then verify
+    append('=== CLEAR DIRTY FLAG ===');
+    const off = await goOffline('Dirty flag clear');
+    let r1 = { code: -1, output: '' };
+    if (!off.mounted) {
+      r1 = await run('Clear dirty flag (ntfsfix -d)', `${ntfsfix} -d ${vq}`, 90000);
+      await run('Journal consistency pass (ntfsfix)', `${ntfsfix} ${vq}`, 300000);
+      await run('Clear dirty flag again (ntfsfix -d)', `${ntfsfix} -d ${vq}`, 90000);
+    }
+    const r2 = await run('Post-check (ntfsfix -n)', `${ntfsfix} -n ${vq}`, 120000);
+    const iss = detectNtfsIssues(r2.output);
+    const probe = await verifyRw('Dirty flag clear');
+    return {
+      status: (!off.mounted && !iss.dirty && probe.rw) ? 'success' : 'warning',
+      summary: `dirty flag clear attempted (code ${r1.code}, dirty=${iss.dirty}, rw=${probe.rw})`,
+      output: out,
+    };
   }
 
-  if (optionId === 15) { // dd fix bad blocks (guided, targeted)
+
+  if (optionId === 15) { // chkdsk NTFS fix - beta (Linux multi-phase kit)
+    return await runChkdskNtfsBeta(volume, mountInfo, out);
+  }
+
+  if (optionId === 16) { // dd fix bad blocks (guided, targeted)
     return await runGuidedDdFix(volume, mountInfo, out);
+  }
+
+  if (optionId === 17) { // force mount — data loss assumed
+    return await runForceMount(volume, mountInfo, out);
   }
 
   return { status: 'warning', summary: 'No operation implemented', output: out + 'No operation implemented for this option.\n' };
 }
 
+
+// ============================================
+// chkdsk NTFS fix - beta (full Linux repair kit)
+// Goal: make USB/NTFS usable on Linux without Windows whenever possible.
+// Strategy mirrors Windows chkdsk phases as far as open tools allow:
+//   force offline → diagnose → multi-pass ntfsfix → dirty/hiber clear →
+//   bad-sector list → journal reset → mount with remove_hiberfile →
+//   RW verify → optional recovery loops → post-check.
+// ============================================
+async function runChkdskNtfsBeta(volume, mountInfo, preface = '') {
+  let out = preface || '';
+  const append = (s = '') => { out += String(s).replace(/\r\n/g, '\n') + (String(s).endsWith('\n') ? '' : '\n'); };
+  const ntfsfixBin = resolveToolPath('ntfsfix');
+  const badblocksBin = resolveToolPath('badblocks');
+  const ntfs3gBin = resolveToolPath('ntfs-3g');
+  const ntfsfix = shq(ntfsfixBin);
+  const badblocks = shq(badblocksBin);
+  const vq = shq(volume);
+  const geometry = getNtfsGeometry(volume);
+
+  append('╔══════════════════════════════════════════════════════════════════╗');
+  append('║  chkdsk NTFS fix - beta  |  FULL Linux repair kit  v13.0.9       ║');
+  append('║  Author: Svn DtkQdev                                             ║');
+  append('║  Goal: fix NTFS/USB so it mounts RW without Windows              ║');
+  append('╚══════════════════════════════════════════════════════════════════╝');
+  append('');
+  const det = sessionState.selectedVolumeDetails[volume] || {};
+  if (det.company || det.size) {
+    append(`Disk: ${det.company || '?'}  partition ${volume}  size ${det.size || '?'}  label ${det.label || '(none)'}`);
+  }
+  append(`Volume: ${volume}`);
+  append(`Mounted: ${mountInfo.mounted ? 'YES at ' + (mountInfo.mountpoint || '?') + ' opts=' + (mountInfo.options || '') : 'no'}`);
+  append(`Root: ${isRoot() ? 'yes' : 'NO — re-run with sudo for full repair'}`);
+  append(`Tools: ntfsfix=${ntfsfixBin || 'MISSING'} ntfs-3g=${ntfs3gBin || 'MISSING'} badblocks=${badblocksBin || 'MISSING'}`);
+  append(`Geometry: sector=${geometry.sectorSize} cluster=${geometry.clusterSize} flags=${geometry.volumeFlags || 'n/a'} state=${geometry.volumeState || 'n/a'}`);
+  append('');
+
+  async function stage(name, cmd, timeout = 120000) {
+    append(`--- ${name} ---`);
+    append(`$ ${cmd}`);
+    const r = await runCommandWithProgress(name, cmd, timeout);
+    append(r.output || '(no output)');
+    append(`Exit code: ${r.code}`);
+    append('');
+    return r;
+  }
+
+  const isMounted = () => !!getMountInfo(volume).mounted;
+
+  // ---- Stage 0: force offline safely (never write ntfsfix to a mounted NTFS) ----
+  append('--- Stage 0: Take volume offline (force unmount + clear RO block flag) ---');
+  const off = await bringVolumeOffline(volume, { aggressive: true, log: append });
+  mountInfo = getMountInfo(volume);
+  append(isMounted()
+    ? 'WARNING: still mounted — write stages are SKIPPED. Close file managers and retry.'
+    : 'Volume offline — OK.');
+  append('');
+
+  // ---- Stage 1: diagnose (ntfsfix -n + probes + geometry) ----
+  const r1 = await stage('Stage 1: Diagnose (ntfsfix -n)', `${ntfsfix} -n ${vq}`, 180000);
+  const diag = detectNtfsIssues(r1.output);
+  const probe1 = await probeNtfsMountability(volume, { withWriteTest: false });
+  append(`Stage 1 summary: dirty=${diag.dirty} hiber=${diag.hiber} chkdsk=${diag.chkdsk} integrity=${diag.integrity} probeRO=${probe1.ro} probeRW=${probe1.rw}`);
+  append('');
+
+  // ---- Stages 2-5: multi-pass ntfsfix (chkdsk /f equivalent loop) ----
+  const fixCodes = [];
+  let cleanPasses = false;
+  if (!isMounted()) {
+    const rp = await (async () => {
+      let clean = false;
+      for (let pass = 1; pass <= 4; pass++) {
+        const r = await stage(`Stage 2.${pass}: ntfsfix journal replay + fundamental fix`, `${ntfsfix} ${vq}`, 300000);
+        fixCodes.push(r.code);
+        const d = await stage(`Stage 3.${pass}: Clear dirty flag`, `${ntfsfix} -d ${vq}`, 90000);
+        fixCodes.push(d.code);
+        if (pass === 1) {
+          const b = await stage('Stage 4: Clear bad-sector list (ntfsfix -b)', `${ntfsfix} -b ${vq}`, 180000);
+          fixCodes.push(b.code);
+        }
+        const chk = await runCommandAsync(`${ntfsfix} -n ${vq}`, { timeout: 90000 });
+        append(chk.output || '');
+        const iss = detectNtfsIssues(chk.output);
+        if (!iss.dirty && !iss.hiber && !iss.chkdsk && !iss.integrity && (r.code === 0 || d.code === 0)) {
+          clean = true;
+          append(`Clean after pass ${pass}.`);
+          append('');
+          break;
+        }
+        append(`Still inconsistent after pass ${pass} — continuing...`);
+        append('');
+      }
+      return { clean };
+    })();
+    cleanPasses = rp.clean;
+    const r5 = await stage('Stage 5: Extra ntfsfix pass after -b', `${ntfsfix} ${vq} ; ${ntfsfix} -d ${vq}`, 300000);
+    fixCodes.push(r5.code);
+  } else {
+    append('--- Stages 2–5 SKIPPED (volume still mounted) ---');
+    append('');
+  }
+
+  // ---- Stage 6: hibernation / Fast Startup removal + journal replay ----
+  append('--- Stage 6: Remove Windows hibernation / Fast Startup lock + replay journal ---');
+  const hiberOk = await removeHibernationAndReplay(volume, { log: append });
+  append(hiberOk ? 'Hibernation cleanup / journal replay cycle completed.' : 'Hibernation cleanup skipped or unavailable (need root, ntfs-3g, offline volume).');
+  append('');
+
+  // ---- Stage 7: structure / MFT probe + mountability ----
+  const r7 = await stage('Stage 7: Structure / MFT probe (ntfsinfo -m)', ntfsinfoCmd(volume, 120), 90000);
+  if (commandExists('ntfsinfo')) {
+    await stage('Stage 7b: MFT record 0 (ntfsinfo -f 0)', `${shq(resolveToolPath('ntfsinfo'))} -f 0 ${vq} 2>&1 | head -60`, 30000);
+  }
+  const probe7 = await probeNtfsMountability(volume, { withWriteTest: false });
+  append(`Stage 7 mountability: ${probe7.detail}`);
+  append('');
+
+  // ---- Stage 8: geometry-aware read-only surface scan ----
+  append(`--- Stage 8: Surface scan (read-only badblocks -sv -b ${geometry.sectorSize}) ---`);
+  const r8 = await runCommandWithProgress(`Stage 8: Surface scan ${volume}`,
+    `${badblocks} -sv -b ${geometry.sectorSize} ${vq}`, 600000);
+  append(r8.output || '(no output)');
+  append(`Exit code: ${r8.code}`);
+  const foundBad = /bad blocks?/i.test(r8.output || '') && !/0 bad blocks found|Pass completed, 0 bad blocks found/i.test(r8.output || '');
+  if (foundBad) append('Bad blocks found — hardware may be failing; backup ASAP.');
+  append('');
+
+  // ---- Stage 9: final repair passes (only offline) ----
+  if (!isMounted()) {
+    await stage('Stage 9a: Final ntfsfix', `${ntfsfix} ${vq}`, 300000);
+    await stage('Stage 9b: Final dirty clear', `${ntfsfix} -d ${vq}`, 90000);
+    await stage('Stage 9c: Final -b', `${ntfsfix} -b ${vq}`, 120000);
+    await stage('Stage 9d: Final dirty clear', `${ntfsfix} -d ${vq}`, 90000);
+    if (!hiberOk) await removeHibernationAndReplay(volume, { log: append });
+  } else {
+    append('--- Stage 9 SKIPPED (mounted) ---');
+    append('');
+  }
+
+  // ---- Stage 10: mount verification RO + RW + write ----
+  append('--- Stage 10: Mount verification (probe / RO / RW / write-test) ---');
+  const probe10 = await probeNtfsMountability(volume);
+  append(`Probe: ${probe10.detail}`);
+  let mountOk = probe10.ro, mountRwOk = probe10.rw, writeOk = probe10.write;
+  if (isRoot() && !isMounted()) {
+    // RO mount test
+    const mp = fs.mkdtempSync(path.join(os.tmpdir(), 'ntfsrepair-ro-'));
+    const mq = shq(mp);
+    const ro = await runCommandAsync(
+      `(${ntfs3gBinMountCommand(volume, mq, 'ro')}) 2>&1; echo EC:$?; findmnt -n ${mq} 2>&1; umount ${mq} 2>&1 || umount -l ${mq} 2>&1 || true`,
+      { timeout: 45000 }
+    );
+    append('RO:');
+    append(ro.output || '');
+    mountOk = mountOk || /EC:0/.test(ro.output || '');
+    try { fs.rmdirSync(mp); } catch (_) {}
+
+    // RW mount + write test (with alternatives)
+    const mp2 = fs.mkdtempSync(path.join(os.tmpdir(), 'ntfsrepair-rw-'));
+    const mq2 = shq(mp2);
+    const rwAttempts = ntfs3gBin && commandExists('ntfs-3g')
+      ? [
+          ntfs3gBinMountCommand(volume, mq2, 'rw,remove_hiberfile,force,recover'),
+          ntfs3gBinMountCommand(volume, mq2, 'rw,remove_hiberfile,force'),
+          ntfs3gBinMountCommand(volume, mq2, 'rw,force,recover'),
+        ]
+      : [ntfs3gBinMountCommand(volume, mq2, 'rw,force')];
+    for (const cmd of rwAttempts) {
+      const rw = await runCommandAsync(
+        `(${cmd}) 2>&1; echo EC:$?; touch ${mq2}/.ntfsrepair_wtest 2>&1; ecw=$?; echo WRITE_EC:$ecw; rm -f ${mq2}/.ntfsrepair_wtest 2>&1; umount ${mq2} 2>&1 || umount -l ${mq2} 2>&1 || true`,
+        { timeout: 90000 }
+      );
+      append('RW + write-test:');
+      append(rw.output || '');
+      if (/EC:0/.test(rw.output || '')) mountRwOk = true;
+      if (/WRITE_EC:0/.test(rw.output || '')) { writeOk = true; break; }
+    }
+    try { fs.rmdirSync(mp2); } catch (_) {}
+  }
+  append('');
+
+  // ---- Stage 11: adaptive last-resort recovery loop ----
+  if (isRoot() && !writeOk && !isMounted()) {
+    append('--- Stage 11: Last-resort recovery loop ---');
+    await stage('LR1: ntfsfix', `${ntfsfix} ${vq}`, 300000);
+    await stage('LR2: ntfsfix -d -b', `${ntfsfix} -d ${vq} ; ${ntfsfix} -b ${vq}`, 180000);
+    await removeHibernationAndReplay(volume, { log: append });
+    const mp3 = fs.mkdtempSync(path.join(os.tmpdir(), 'ntfsrepair-lr-'));
+    const mq3 = shq(mp3);
+    for (const cmd of [
+      `${shq(ntfs3gBin || 'ntfs-3g')} -o rw,remove_hiberfile,force,recover,windows_names ${vq} ${mq3} 2>&1; echo EC:$?;`,
+      `${shq(ntfs3gBin || 'ntfs-3g')} -o rw,remove_hiberfile,force ${vq} ${mq3} 2>&1; echo EC:$?;`,
+      `mount -t ntfs3 -o rw,force ${vq} ${mq3} 2>&1; echo EC:$?;`,
+    ]) {
+      const lr = await runCommandAsync(
+        `${cmd} touch ${mq3}/.ntfsrepair_wtest 2>&1; echo WRITE_EC:$?; rm -f ${mq3}/.ntfsrepair_wtest 2>&1; umount ${mq3} 2>&1 || umount -l ${mq3} 2>&1 || true`,
+        { timeout: 90000 }
+      );
+      append(lr.output || '');
+      if (/WRITE_EC:0/.test(lr.output || '')) {
+        writeOk = true;
+        mountRwOk = true;
+        append('Last-resort RW write-test SUCCEEDED.');
+        break;
+      }
+    }
+    try { fs.rmdirSync(mp3); } catch (_) {}
+    await stage('LR3: post ntfsfix -d', `${ntfsfix} -d ${vq}`, 90000);
+    append('');
+  }
+
+  // ---- Stage 12: post-check ----
+  const r12 = await stage('Stage 12: Post-check (ntfsfix -n)', `${ntfsfix} -n ${vq}`, 120000);
+  const post = detectNtfsIssues(r12.output);
+  const stillDirty = post.dirty || post.hiber;
+
+  append('══════════════════════════════════════════════════════════════════');
+  append('chkdsk NTFS fix - beta  SUMMARY  (v13.0.9 / Svn DtkQdev)');
+  append('──────────────────────────────────────────────────────────────────');
+  append(`  Offline:      ${off.mounted ? 'FAILED (still mounted)' : 'OK'}`);
+  append(`  Diagnose:     code ${r1.code}${diag.dirty || diag.hiber || diag.chkdsk ? ' [dirty/hiber/chkdsk hints]' : ''}`);
+  append(`  Fix passes:   ${fixCodes.join(', ') || 'n/a'}${cleanPasses ? ' [clean pass reached]' : ''}`);
+  append(`  Hiber clear:  ${hiberOk ? 'OK' : 'skipped or failed'}`);
+  append(`  Surface:      code ${r8.code}${foundBad ? ' [BAD BLOCKS]' : ''}`);
+  append(`  Mount RO/RW:  ${mountOk ? 'RO-OK' : 'RO-FAIL'} / ${mountRwOk ? 'RW-OK' : 'RW-FAIL'} write=${writeOk ? 'OK' : 'FAIL'}`);
+  append(`  Post-check:   code ${r12.code}${stillDirty ? ' [still dirty]' : ''}`);
+  append('');
+  if (writeOk && !stillDirty) {
+    append('RESULT: SUCCESS — volume accepts read/write on Linux without Windows.');
+    append(`  Mount example:  sudo mkdir -p /mnt/usb && sudo ${ntfs3gBin || 'ntfs-3g'} ${volume} /mnt/usb`);
+  } else if (mountOk && !writeOk) {
+    append('RESULT: Readable but not fully writable.');
+    append('  Typical cause: Windows Fast Startup/hibernation still locking metadata.');
+    append('  Try: fully Shut down Windows (not Restart), or from Windows: powercfg /h off');
+    append('  Then re-run option 15 as root. If still failing, Windows: chkdsk X: /f /r');
+  } else if (stillDirty) {
+    append('RESULT: Still dirty after full Linux kit.');
+    append('  Linux ntfsfix cannot rebuild complex MFT/index damage.');
+    append('  Next: Windows chkdsk X: /f /r  OR backup with ddrescue and reformat.');
+  } else if (foundBad) {
+    append('RESULT: Bad sectors reported — backup data; disk may be failing.');
+  } else {
+    append('RESULT: Repair finished — review stages. Re-plug USB and retry mount.');
+  }
+  append('══════════════════════════════════════════════════════════════════');
+
+  const status = (writeOk && !stillDirty && !foundBad) ? 'success' : 'warning';
+  return {
+    status,
+    summary: writeOk && !stillDirty
+      ? 'chkdsk-beta: RW OK — volume fixed for Linux use'
+      : stillDirty
+        ? 'chkdsk-beta: still dirty after full kit'
+        : writeOk
+          ? 'chkdsk-beta: RW OK (minor warnings)'
+          : `chkdsk-beta: RO=${mountOk} RW=${mountRwOk} write=${writeOk}`,
+    output: out,
+  };
+}
+
+
+// ============================================
+
+// Option 17: FORCE MOUNT (data loss assumed)
+// Aggressive path only — no "safe" mount. Clears dirty/hiber flags, then
+// mounts with force/rw/remove_hiberfile. May overwrite metadata state.
+// ============================================
+async function runForceMount(volume, mountInfo, preface = '') {
+  let out = preface || '';
+  const append = (s = '') => { out += String(s).replace(/\r\n/g, '\n') + (String(s).endsWith('\n') ? '' : '\n'); };
+  const ntfsfixBin = resolveToolPath('ntfsfix');
+  const ntfs3gBin = resolveToolPath('ntfs-3g');
+  const badblocksBin = resolveToolPath('badblocks');
+  const ntfsfix = shq(ntfsfixBin || 'ntfsfix');
+  const vq = shq(volume);
+  const geometry = getNtfsGeometry(volume);
+
+  const WARN =
+    'Linux already has NTFS drivers that can read and write NTFS, and the kernel\'s ntfs3 driver supports journal replay. ' +
+    'But a driver\'s job is normal filesystem access—not necessarily discovering and safely repairing every possible contradiction in a damaged filesystem. ' +
+    'badblocks is different: it checks a drive for unreadable blocks; it doesn\'t repair NTFS metadata. ' +
+    'System avoid its write mode on a disk containing data, because it overwrites data.';
+
+  clearScreen();
+  await drawHeader({ showVolumes: true, showMountingErrors: false });
+  console.log('');
+  console.log(boxen(
+    colors.danger('FORCE MOUNT — DATA LOSS ASSUMED') + '\n\n' +
+    colors.warning(WARN) + '\n\n' +
+    colors.optionDesc('This option uses ONLY the aggressive path (no safe/read-only mount):') + '\n' +
+    colors.optionDesc('force unmount → multi-pass ntfsfix → optional badblocks note → force RW mount.') + '\n' +
+    colors.danger('Continue only if you accept possible data loss / overwritten metadata.'),
+    { padding: 1, margin: 1, borderStyle: 'round', borderColor: 'red' }
+  ));
+
+  const { go } = await safePrompt([{
+    type: 'confirm',
+    name: 'go',
+    message: colors.danger('I understand data may be lost / overwritten. Continue force mount?'),
+    default: false,
+  }], 'force mount confirm');
+  if (!go) {
+    return { status: 'warning', summary: 'force mount cancelled by user', output: out + 'Cancelled by user.\n' };
+  }
+  const { go2 } = await safePrompt([{
+    type: 'confirm',
+    name: 'go2',
+    message: colors.danger('FINAL CONFIRM: force mount ' + volume + ' now?'),
+    default: false,
+  }], 'force mount final confirm');
+  if (!go2) {
+    return { status: 'warning', summary: 'force mount cancelled by user', output: out + 'Cancelled at final confirm.\n' };
+  }
+
+  append('FORCE MOUNT (data loss assumed) — ' + volume);
+  append(WARN);
+  append('');
+
+  // A: force offline
+  append('--- A: Force unmount ---');
+  await runCommandAsync('sync', { timeout: 10000 });
+  if (mountInfo.mounted || getMountInfo(volume).mounted) {
+    const mp = getMountInfo(volume).mountpoint || mountInfo.mountpoint || '';
+    for (const c of [
+      mp ? `umount ${shq(mp)} 2>&1` : null,
+      `umount ${vq} 2>&1`,
+      `umount -l ${vq} 2>&1`,
+      `fuser -vkm ${vq} 2>&1 || true`,
+      `udisksctl unmount -b ${vq} 2>&1 || true`,
+      `umount -f ${vq} 2>&1 || true`,
+    ].filter(Boolean)) {
+      const r = await runCommandAsync(c, { timeout: 20000 });
+      if (r.output && r.output.trim()) append(r.output.trim());
+      if (!getMountInfo(volume).mounted) break;
+    }
+  }
+  await runCommandAsync(`blockdev --setrw ${vq} 2>&1 || true`, { timeout: 8000 });
+  append(getMountInfo(volume).mounted ? 'Still mounted (continuing).' : 'Offline OK.');
+  append('');
+
+  // B: multi-pass metadata repair (ntfsfix — not badblocks write mode)
+  append('--- B: NTFS metadata repair (ntfsfix multi-pass; NOT badblocks -w) ---');
+  append('badblocks write mode is intentionally NOT used here (it overwrites user data).');
+  if (ntfsfixBin) {
+    for (const [label, cmd] of [
+      ['diagnose', `${ntfsfix} -n ${vq}`],
+      ['full fix', `${ntfsfix} ${vq}`],
+      ['clear dirty', `${ntfsfix} -d ${vq}`],
+      ['clear bad-sector list', `${ntfsfix} -b ${vq}`],
+      ['full fix again', `${ntfsfix} ${vq}`],
+      ['clear dirty again', `${ntfsfix} -d ${vq}`],
+    ]) {
+      const r = await runCommandWithProgress('Force: ' + label, cmd, 180000);
+      append(`$ ${cmd}`);
+      append(r.output || '(no output)');
+      append(`exit=${r.code}`);
+      append('');
+    }
+  } else {
+    append('ntfsfix missing — install via ./install.sh');
+  }
+
+  // C: read-only badblocks surface check only (never -w)
+  if (badblocksBin) {
+    append('--- C: badblocks READ-ONLY surface check (no -w / no overwrite) ---');
+    const r = await runCommandWithProgress('Force: badblocks -sv (RO)', `${shq(badblocksBin)} -sv -b ${geometry.sectorSize} ${vq}`, 300000);
+    append(r.output || '');
+    append(`exit=${r.code}`);
+    if (/bad blocks?/i.test(r.output || '') && !/0 bad blocks found/i.test(r.output || '')) {
+      append('Unreadable blocks reported. Force mount may still work; data on bad sectors can be lost.');
+    }
+    append('');
+  }
+
+  // D: FORCE mount only
+  append('--- D: FORCE mount (rw, force, remove_hiberfile) — no safe RO path ---');
+  const mp = fs.mkdtempSync(path.join(os.tmpdir(), 'ntfsrepair-force-'));
+  const mq = shq(mp);
+  let mounted = false;
+  let writeOk = false;
+  const attempts = [];
+  if (ntfs3gBin) {
+    attempts.push(`${shq(ntfs3gBin)} -o force,rw,remove_hiberfile,windows_names,allow_other ${vq} ${mq} 2>&1; echo EC:$?`);
+    attempts.push(`${shq(ntfs3gBin)} -o force,rw,remove_hiberfile ${vq} ${mq} 2>&1; echo EC:$?`);
+    attempts.push(`${shq(ntfs3gBin)} -o force,rw ${vq} ${mq} 2>&1; echo EC:$?`);
+  }
+  attempts.push(`mount -t ntfs3 -o rw,force ${vq} ${mq} 2>&1; echo EC:$?`);
+  attempts.push(`mount -t ntfs-3g -o force,rw,remove_hiberfile ${vq} ${mq} 2>&1; echo EC:$?`);
+
+  for (const mcmd of attempts) {
+    if (getMountInfo(volume).mounted) {
+      await runCommandAsync(`umount ${mq} 2>&1 || umount -l ${mq} 2>&1 || umount ${vq} 2>&1 || true`, { timeout: 15000 });
+    }
+    const r = await runCommandWithProgress('Force mount attempt', mcmd, 60000);
+    append(`$ ${mcmd}`);
+    append(r.output || '');
+    append('');
+    if (/EC:0/.test(r.output || '') || getMountInfo(volume).mounted) {
+      mounted = true;
+      // remove hiber files if present
+      const hib = await runCommandAsync(
+        `rm -f ${mq}/hiberfil.sys ${mq}/Hiberfil.sys 2>&1 || true; ` +
+        `touch ${mq}/.ntfsrepair_force_wtest 2>&1; echo WRITE_EC:$?; rm -f ${mq}/.ntfsrepair_force_wtest 2>&1; findmnt -n ${mq} 2>&1 || true`,
+        { timeout: 30000 }
+      );
+      append(hib.output || '');
+      writeOk = /WRITE_EC:0/.test(hib.output || '');
+      append(`Mount point: ${mp}`);
+      append('Unmount later: sudo umount ' + mp);
+      break;
+    }
+  }
+  if (!mounted) {
+    append('FORCE MOUNT FAILED.');
+    try { fs.rmdirSync(mp); } catch (_) {}
+  } else if (ntfsfixBin && !getMountInfo(volume).mounted) {
+    // remount cycle done — optional post dirty clear if they unmounted
+  }
+
+  // E: if still not mounted, last ntfsfix + retry one force mount
+  if (!mounted && ntfsfixBin && !getMountInfo(volume).mounted) {
+    append('--- E: Last-resort ntfsfix + one more force mount ---');
+    await runCommandWithProgress('LR ntfsfix', `${ntfsfix} ${vq} ; ${ntfsfix} -d ${vq}`, 300000);
+    if (ntfs3gBin) {
+      const r = await runCommandWithProgress(
+        'LR force mount',
+        `${shq(ntfs3gBin)} -o force,rw,remove_hiberfile ${vq} ${mq} 2>&1; echo EC:$?`,
+        60000
+      );
+      append(r.output || '');
+      if (/EC:0/.test(r.output || '')) {
+        mounted = true;
+        const wt = await runCommandAsync(`touch ${mq}/.w 2>&1; echo WRITE_EC:$?; rm -f ${mq}/.w`, { timeout: 15000 });
+        append(wt.output || '');
+        writeOk = /WRITE_EC:0/.test(wt.output || '');
+        append(`Mount point: ${mp}`);
+      }
+    }
+  }
+
+  append('');
+  append('══════════════════════════════════════');
+  append(mounted
+    ? (writeOk ? 'RESULT: Force-mounted RW with write access.' : 'RESULT: Force-mounted (write limited).')
+    : 'RESULT: Could not force-mount.');
+  append('Data integrity is not guaranteed after this operation.');
+  append('══════════════════════════════════════');
+
+  return {
+    status: mounted ? (writeOk ? 'success' : 'warning') : 'danger',
+    summary: mounted
+      ? (writeOk ? `force-mounted RW at ${mp}` : `force-mounted (limited write) at ${mp}`)
+      : 'force mount failed',
+    output: out,
+  };
+}
+
 async function runGuidedDdFix(volume, mountInfo, preface = '') {
   let out = preface || '';
   const append = (s='') => { out += String(s).replace(/\r\n/g, '\n') + (String(s).endsWith('\n') ? '' : '\n'); };
+  const geometry = getNtfsGeometry(volume);
   append('GUIDED DD BAD BLOCK FIX (TARGETED ONLY)');
   append('This tool can overwrite specific blocks/sectors with zeros. It can DESTROY DATA if used incorrectly.');
   append('It will NOT wipe the whole device automatically.');
+  append(`NTFS sector size: ${geometry.sectorSize} (use the same -b value as option 6 / badblocks).`);
   append('');
   if (mountInfo.mounted) {
     append('ABORTED: Volume is mounted. Unmount it before any dd write operation.');
@@ -1026,7 +2067,7 @@ async function runGuidedDdFix(volume, mountInfo, preface = '') {
   }
 
   clearScreen();
-  await drawHeader({ showVolumes: true, showMountingErrors: sessionState.showMountingErrors });
+  await drawHeader({ showVolumes: true, showMountingErrors: false });
   console.log(boxen(colors.danger('DANGEROUS OPERATION: targeted dd write') + '\n\n' +
     colors.optionDesc('You must specify block size and target blocks/sectors. Only those ranges will be written.\n') +
     colors.optionDesc('Recommended: run option 6 (badblocks read-only scan) first and use reported block numbers with the same block size.\n') +
@@ -1079,7 +2120,7 @@ async function runGuidedDdFix(volume, mountInfo, preface = '') {
 
 async function showHelp() {
   clearScreen();
-  await drawHeader({ showVolumes: true, showMountingErrors: sessionState.showMountingErrors });
+  await drawHeader({ showVolumes: true, showMountingErrors: false });
   const help = [
     colors.title('NTFS-REPAIR Help & Usage'),
     '',
@@ -1100,9 +2141,11 @@ async function showHelp() {
     `  ${colors.optionDesc('Volume list (option 1): SPACE ticks/unticks a volume, "a" toggles all, ENTER confirms.')}`,
     '',
     colors.optionLabel('Option notes:'),
-    `  ${colors.optionNumber('[4]')} Mounting errors check stores and displays a report in the main menu after the first run and refreshes on re-run.`,
-    `  ${colors.optionNumber('[6]')} Bad blocks scan is read-only by default; use [15] only for targeted writes.`,
-    `  ${colors.danger('[15]')} DD fix is destructive; targeted blocks only, requires confirmation.`,
+    `  ${colors.optionNumber('[4]')} Mounting errors check stores a report shown only on the main menu (other menus stay clean).`,
+    `  ${colors.optionNumber('[6]')} Bad blocks scan is read-only by default; use [16] only for targeted writes.`,
+    `  ${colors.optionNumber('[15]')} chkdsk NTFS fix - beta: multi-phase Linux kit (ntfsfix stages mapped to chkdsk /f [/r]).`,
+    `  ${colors.danger('[16]')} DD fix is destructive; targeted blocks only, requires confirmation.`,
+    `  ${colors.danger('[17]')} Force mount assumes data loss; aggressive force/rw mount only (no safe path).`,
     '',
     colors.optionLabel('Commands:'),
     `  ${colors.info('sudo ntfs-repair')}   ${colors.dim('(alias: sudo ksvn, sudo ntfsre-pair)')}`,
@@ -1123,9 +2166,13 @@ function keyImageInfo() {
 
 async function showInformations() {
   clearScreen();
-  await drawHeader({ showVolumes: true, showMountingErrors: sessionState.showMountingErrors });
+  await drawHeader({ showVolumes: true, showMountingErrors: false });
 
-  const tools = ['ntfsfix', 'ntfs-3g', 'ntfsinfo', 'mkntfs', 'badblocks', 'blkid', 'lsblk', 'findmnt', 'mount', 'dmesg', 'journalctl', 'dd'];
+  const tools = [
+    'ntfsfix', 'ntfs-3g', 'ntfsinfo', 'mkntfs', 'lowntfs-3g', 'ntfs-3g.probe',
+    'badblocks', 'blkid', 'lsblk', 'findmnt', 'mount', 'umount',
+    'dmesg', 'journalctl', 'dd', 'blockdev', 'fuser', 'udisksctl', 'sync',
+  ];
   let toolLines = '';
   for (const t of tools) {
     const p = findExecutable(t);
@@ -1148,14 +2195,34 @@ async function showInformations() {
   }
 
   const body = [
+    colors.optionLabel('Application'),
+    `  ${colors.optionNumber('Name:')}      ${colors.info('NTFS-REPAIR')}`,
+    `  ${colors.optionNumber('Version:')}   ${colors.info(APP_VERSION)}`,
+    `  ${colors.optionNumber('Author:')}    ${colors.info(APP_AUTHOR)}`,
+    `  ${colors.optionNumber('App dir:')}   ${colors.info(APP_DIR)}`,
+    '',
     colors.optionLabel('Runtime'),
     `  ${colors.optionNumber('Node:')}      ${colors.info(process.version)}`,
     `  ${colors.optionNumber('Platform:')}  ${colors.info(process.platform + ' (' + process.arch + ')')}`,
     `  ${colors.optionNumber('Root:')}      ${isRoot() ? colors.success('YES') : colors.warning('NO')}`,
-    `  ${colors.optionNumber('App dir:')}   ${colors.info(APP_DIR)}`,
     '',
-    colors.optionLabel('Dependencies / tools'),
+    colors.optionLabel('System dependencies / tools'),
     toolLines.trimEnd(),
+    '',
+    colors.optionLabel('Node / runtime packages (bundled with install)'),
+    `  ${colors.optionNumber('inquirer')} ${colors.optionDesc('interactive menus')}`,
+    `  ${colors.optionNumber('chalk')} ${colors.optionDesc('terminal colors')}`,
+    `  ${colors.optionNumber('figlet')} ${colors.optionDesc('title banner')}`,
+    `  ${colors.optionNumber('gradient-string')} ${colors.optionDesc('title gradient')}`,
+    `  ${colors.optionNumber('boxen')} ${colors.optionDesc('result boxes')}`,
+    `  ${colors.optionNumber('static-chafa')} ${colors.optionDesc('key image rendering')}`,
+    `  ${colors.optionNumber('ora / cli-spinners')} ${colors.optionDesc('spinners (optional UI)')}`,
+    '',
+    colors.optionLabel('Install-time system packages (install.sh)'),
+    `  ${colors.optionDesc('ntfs-3g / ntfsprogs (ntfsfix, ntfsinfo, mkntfs)')}`,
+    `  ${colors.optionDesc('e2fsprogs (badblocks)')}`,
+    `  ${colors.optionDesc('util-linux (lsblk, blkid, findmnt, mount, umount, blockdev)')}`,
+    `  ${colors.optionDesc('coreutils / psmisc (dd, sync, fuser) — usually preinstalled')}`,
     '',
     colors.optionLabel('Local deps paths'),
     `  ${colors.optionNumber('deps dir:')}  ${colors.info(DEPS_DIR)}`,
@@ -1176,7 +2243,7 @@ async function showInformations() {
 async function executeSystemDepsMenu() {
   while (true) {
     clearScreen();
-    await drawHeader({ showVolumes: true, showMountingErrors: sessionState.showMountingErrors });
+    await drawHeader({ showVolumes: true, showMountingErrors: false });
     const localTools = ['ntfsfix', 'ntfs-3g', 'ntfsinfo', 'mkntfs', 'badblocks'];
     let status = '';
     for (const t of localTools) {
@@ -1214,7 +2281,7 @@ async function executeSystemDepsMenu() {
 
 async function runSystemDepsInstall() {
   clearScreen();
-  await drawHeader({ showVolumes: true, showMountingErrors: sessionState.showMountingErrors });
+  await drawHeader({ showVolumes: true, showMountingErrors: false });
   const scriptPath = path.join(APP_DIR, 'install-system-deps.sh');
   if (!fs.existsSync(scriptPath)) {
     await showResultScreen({ title: 'Installer script does not exist', status: 'warning', summaryLines: [`Installer script does not exist: ${scriptPath}`] });
@@ -1323,7 +2390,7 @@ async function cleanBuildDir() {
 async function showAdvancedOptions() {
   while (true) {
     clearScreen();
-    await drawHeader({ showVolumes: true, showMountingErrors: sessionState.showMountingErrors });
+    await drawHeader({ showVolumes: true, showMountingErrors: false });
     console.log(boxen(colors.title('Advanced Options') + '\n\n' + colors.optionDesc('Additional diagnostics and guided utilities for selected volume(s).'), { padding: 1, margin: 1, borderStyle: 'round', borderColor: 'cyan' }));
     const { action } = await safePrompt([{
       type: 'list',
@@ -1387,9 +2454,15 @@ async function runAdvancedAction(action) {
 // MAIN EXECUTION / MENU
 // ============================================
 
+// Called once per return to the main menu: ONLY the previously selected option gets a
+// new random marker from MARKER_POOL and a new random color. All previously changed and
+// colored markers in sessionState.optionStatus are kept untouched.
 function markOptionCompleted(optionId) {
-  const marker = getRandomMarker();
-  const color = getRandomMarkerColor();
+  const prev = sessionState.optionStatus[optionId];
+  const excludeChar = prev ? prev.marker : sessionState.initialMarkers[optionId];
+  const excludeColor = prev ? prev.color : colors.bracketWhite;
+  const marker = getRandomMarker(excludeChar);
+  const color = getRandomMarkerColor(excludeColor);
   sessionState.optionStatus[optionId] = { done: true, marker, color };
   sessionState.lastCompletedOption = optionId;
   sessionState.sessionCount += 1;
@@ -1397,20 +2470,21 @@ function markOptionCompleted(optionId) {
 
 async function executeMenuOption(optionId) {
   sessionState.selectedOption = optionId;
+  // Always wipe previous menu content before entering any option
+  clearScreen();
 
   try {
     if (optionId === 1) {
-      const res = await selectVolumesMenu();
-      if (res && res.changed) markOptionCompleted(1);
+      await selectVolumesMenu();
       return;
     }
-    if (optionId === 11) { await showInformations(); markOptionCompleted(11); return; }
-    if (optionId === 12) { await executeSystemDepsMenu(); markOptionCompleted(12); return; }
-    if (optionId === 13) { await showHelp(); markOptionCompleted(13); return; }
-    if (optionId === 14) { await showAdvancedOptions(); markOptionCompleted(14); return; }
+    if (optionId === 11) { await showInformations(); return; }
+    if (optionId === 12) { await executeSystemDepsMenu(); return; }
+    if (optionId === 13) { await showHelp(); return; }
+    if (optionId === 14) { await showAdvancedOptions(); return; }
 
     // volume-based operations
-    const needsVolume = [2,3,4,5,6,7,8,9,10,15].includes(optionId);
+    const needsVolume = [2,3,4,5,6,7,8,9,10,15,16,17].includes(optionId);
     if (needsVolume && sessionState.selectedVolumes.length === 0) {
       await showResultScreen({ title: 'Volume selection required', status: 'warning', summaryLines: ['Please select NTFS volume(s) first (option 1).'] });
       const res = await selectVolumesMenu();
@@ -1418,13 +2492,12 @@ async function executeMenuOption(optionId) {
     }
 
     // root warning for write operations
-    if (!isRoot() && [2,5,6,7,8,9,10,15].includes(optionId)) {
+    if (!isRoot() && [2,5,6,7,8,9,10,15,16,17].includes(optionId)) {
       const { cont } = await safePrompt([{ type: 'confirm', name: 'cont', message: colors.warning('Not running as root. Many operations may fail. Continue anyway?'), default: false }], 'root warning confirmation');
       if (!cont) return;
     }
 
-    const result = await executeVolumeOperation(optionId);
-    if (result && result.completed) markOptionCompleted(optionId);
+    await executeVolumeOperation(optionId);
   } finally {
     sessionState.selectedOption = null;
   }
@@ -1445,6 +2518,9 @@ function renderMenuChoice(opt) {
 
 async function showMainMenu() {
   while (true) {
+    clearScreen();
+    await sleep(30); // let terminal apply clear before redraw (avoids option-4 residue)
+    clearScreen();
     await drawFullInterface({ showVolumes: true, showMountingErrors: true });
     initializeMarkers();
     const choices = MENU_OPTIONS.map(opt => ({ name: renderMenuChoice(opt), value: opt.id, short: `${opt.id}. ${opt.label}` }));
@@ -1456,7 +2532,7 @@ async function showMainMenu() {
       name: 'option',
       message: colors.info('Select an option:'),
       choices,
-      pageSize: 18,
+      pageSize: 22,
       loop: false,
     }], 'main menu');
 
@@ -1467,7 +2543,12 @@ async function showMainMenu() {
     }
 
     await executeMenuOption(ans.option);
-    // clean redraw after each action/return
+    // On return to the first main menu, change only the just-used option's marker/color;
+    // every previously changed marker/color remains in sessionState.optionStatus.
+    markOptionCompleted(ans.option);
+    // clean redraw after each action/return (esp. after option 4)
+    clearScreen();
+    await sleep(30);
     clearScreen();
   }
 }
@@ -1522,4 +2603,18 @@ process.on('unhandledRejection', fatal);
 // make sure the cursor is visible again whichever way we exit
 process.on('exit', () => { try { process.stdout.write('\x1b[?25h'); } catch (_) {} });
 
-main().catch(fatal);
+// Expose internals only for the automated marker test harness; normal launch is unchanged.
+if (process.env.NTFSREPAIR_TEST_HOOK === '1') {
+  module.exports = {
+    MARKER_POOL,
+    markerColors,
+    sessionState,
+    initializeMarkers,
+    markOptionCompleted,
+    renderMenuChoice,
+    getRandomMarker,
+    getRandomMarkerColor,
+  };
+} else {
+  main().catch(fatal);
+}
