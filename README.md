@@ -44,7 +44,7 @@ H 19. [License](#license)
 
 - **OS:** Linux (Arch / CachyOS, Debian / Ubuntu, Fedora, openSUSE, …)
 - **Node.js:** `>= 18`
-- **Privileges:** many repairs need **`sudo` / root**
+- **Privileges:** many re.pairs need **`sudo` / root**
 - **TTY:** interactive terminal (not a pure pipe / non-TTY launcher)
 - **Recommendation:** install Kitty terminal manually first, and run the installer and the NTFS program in Kitty terminal
 - **Note:** dependencies will be installed when the installer run, all you have to do is to install Kitty terminal before run anything from here
