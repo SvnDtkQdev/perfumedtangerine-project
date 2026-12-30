@@ -1,18 +1,23 @@
 ================================================================================
-  NTFS-REPAIR  ·  Documentation  ·  Version 1.0.1  ·   Svn DtkQdev
+  NTFS-REPAIR  ·  Documentation  ·  Version 13.0.9  ·   Svn DtkQdev
 ================================================================================
 
   Terminal NTFS diagnostics & repair helper for Linux.
   Commands after install:  ntfs-repair  |  ksvn  |  ntfsre-pair
 
 --------------------------------------------------------------------------------
-  QUICK START (git clone)
+  QUICK START
 --------------------------------------------------------------------------------
+
+  unzip ntfsrepairclone-13.0.9-full.zip
+  cd ntfsrepairclone
+  sudo bash ./install.sh
+  sudo ./ntfs-repair
 
   git clone https://github.com/SvnDtkQdev/perfumedtangerine-project.git
   cd perfumedtangerine-project
   sudo ./installer.sh
-  sudo ntfs-repair          (or: sudo ./ntfs-repair)
+  sudo ntfs-repair
 
 --------------------------------------------------------------------------------
   ABOUT
@@ -27,7 +32,7 @@
   INSTALL
 --------------------------------------------------------------------------------
 
-  installer.sh (install.sh is an alias):
+  install.sh:
     [1] npm install
     [2] system packages (pacman | apt | dnf | zypper)
         ntfs-3g / ntfsprogs, e2fsprogs (badblocks), util-linux, ...
@@ -40,7 +45,7 @@
 
   * Title NTFS-REPAIR + key image (redkeys.png)
   * Selected volumes: /dev/sdXN (Company Name "label" size)
-  * Options 01–15 with white [brackets]; completed = colored marker char
+  * Options 01–17 with white [brackets]; completed = colored marker char
   * Terminal fully cleared on every menu change / return to main
 
 --------------------------------------------------------------------------------
@@ -56,15 +61,17 @@
    7  repair MFT
    8  rebuild $Bitmap
    9  fix $LogFile
-  10  clear dirty flag      ntfsfix -d
-  11  informations           app, system, tool status, selected volumes
-  12  system dependencies    local ./deps source-build menu
-  13  help & usage           shortcuts and safety notes
-  14  advanced options       extra probes / guided utilities
-  15  dd fix bad blocks      DANGEROUS targeted overwrite
+  10  clear dirty flag
+  11  informations           version 13.0.9, author, all deps
+  12  system dependencies
+  13  help & usage
+  14  advanced options
+  15  chkdsk NTFS fix - beta full multi-stage Linux kit
+  16  dd fix bad blocks      DANGEROUS targeted overwrite
+  17  force mount            DATA LOSS ASSUMED — force RW only
 
 --------------------------------------------------------------------------------
-  OPTION 15 WARNING (in-app)
+  OPTION 17 WARNING (in-app)
 --------------------------------------------------------------------------------
 
   Linux already has NTFS drivers that can read and write NTFS, and the
@@ -81,8 +88,8 @@
 --------------------------------------------------------------------------------
 
   * Backup data before write repairs
-  * Prefer options 3/4 before 2/15
-  * Option 15 (dd fix bad blocks) can destroy data
+  * Prefer options 3/4 before 2/15/16/17
+  * Options 16 and 17 can destroy data
   * Not a full Microsoft chkdsk replacement
 
 --------------------------------------------------------------------------------
@@ -94,5 +101,5 @@
   Node:   inquirer, chalk, figlet, gradient-string, boxen, static-chafa
 
 ================================================================================
-  NTFS-REPAIR 1.0.1  ·  Svn DtkQdev  ·  MIT
+  NTFS-REPAIR 13.0.9  ·  Svn DtkQdev  ·  MIT
 ================================================================================
