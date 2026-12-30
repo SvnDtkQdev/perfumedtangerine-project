@@ -57,8 +57,8 @@ H 19. [License](#license)
 unzip ntfsrepairclone-13.0.9-full.zip
 cd ntfsrepairclone
 sudo ./install.sh 
-or 
-sudo bash ./install.sh 
+# or 
+# sudo bash ./install.sh 
 ```
 
 > **What `install.sh` does**
