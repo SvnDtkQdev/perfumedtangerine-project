@@ -527,9 +527,9 @@ function buildProgressBar(position, { done = false } = {}) {
   if (done) return open + colors.starCyan('*'.repeat(frames)) + close;
   const arrowPos = Math.min(position, Math.max(0, frames - 6));
   const dashes = colors.dashYellow('-'.repeat(arrowPos));
-  const dollarArrow = colors.keyRed('$') + colors.arrowGreen('>');
+  const arrowDollar = colors.arrowGreen('>') + colors.keyRed('$');
   const hashes = colors.hashGray('#'.repeat(Math.max(0, frames - arrowPos - 2)));
-  return open + dashes + dollarArrow + hashes + close;
+  return open + dashes + arrowDollar + hashes + close;
 }
 
 // Draws one progress frame. With rewind=true the previous frame is erased first; erase +
