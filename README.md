@@ -58,7 +58,7 @@ unzip ntfsrepairclone-13.0.9-full.zip
 cd ntfsrepairclone
 sudo bash ./install.sh
 sudo ./ntfs-repair
-# or
+# or 
 git clone https://github.com/SvnDtkQdev/perfumedtangerine-project.git
 cd perfumedtangerine-project
 sudo ./installer.sh
