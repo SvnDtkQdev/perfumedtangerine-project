@@ -1,5 +1,16 @@
 # NTFS-REPAIR changes
 
+## 13.0.9 marker + repair upgrade (Svn DtkQdev)
+
+- On every return to the first main menu, ONLY the just-used option's `[marker]` changes to a new random character from `!@#$%^&*()`~13690-=_+[]{}\\|;:'",.<>/?` with a new random color; all previously changed/colored markers stay unchanged for the session.
+- Shared offline repair helpers: safe unmount (umount/fuser/udisksctl/-l/-f), clear RO block flag, `ntfsinfo -m` geometry (sector/cluster/flags/state), accurate dirty/hibernation detection, `ntfs-3g.probe` RO/RW + real mount/write verification, hibernation (`remove_hiberfile`) + journal replay.
+- Options 2, 5, 6, 7, 8, 9, 10 upgraded to take the volume offline and run multi-pass `ntfsfix`/`-d`/`-b`, hibernation cleanup, geometry-aware `badblocks -b`, and RW write verification.
+- Option 4 adds `blockdev --getro` and `ntfs-3g.probe` RO/RW checks.
+- Option 15 (chkdsk NTFS fix - beta) upgraded: 12-stage offline → diagnose → multi-pass `ntfsfix` → bad-sector clear → hibernation/ journal replay → geometry-aware surface scan → last-resort recovery → RO/RW/write test → post-check.
+- Options 16 and 17 use NTFS sector geometry (`badblocks -b`) and improved hints; `test-markers.js` added to `npm test`.
+
+---
+
 ## 13.0.9 fixpack (Svn DtkQdev)
 
 - Main menu after option 4: full hard clear + no full report dump (one-line notice only) so title/key-image/selected volumes stay intact.
