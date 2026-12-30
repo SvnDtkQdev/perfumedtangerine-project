@@ -11,7 +11,7 @@
 Hx 1. [About](#about)    
 Hx 3. [Requirements](#requirements)   
 Hx 5. [Install](#install)    
-Hx 6. [Run](#run)    
+Hx 6. [Run](#run-commands-to-open-ntfs-repair-interface-menu)    
 Hx 9. [Options reference](#options-reference)    
 Hx 0. [Safety](#safety)    
 H 11. [Dependencies](#dependencies)    
