@@ -1,0 +1,42 @@
+{
+  "name": "ntfs-repair",
+  "version": "1.0.1",
+  "description": "Terminal-based NTFS diagnostics and repair helper (ntfsfix/ntfsinfo/badblocks) with menu-driven UI",
+  "main": "index.js",
+  "bin": {
+    "ntfs-repair": "./index.js",
+    "ksvn": "./index.js",
+    "ntfsre-pair": "./index.js"
+  },
+  "scripts": {
+    "start": "node index.js",
+    "test": "node --check index.js && node test-key-exact.js && node test-key-final.js && node test-key-colors.js && node test-rotation.js && node test-smoke.js",
+    "install-deps": "npm install && bash ./install-system-deps.sh",
+    "postinstall": "echo \"\\n✓ NTFS-REPAIR installed. Run 'hash -r' if needed, then use: sudo ntfs-repair (or sudo ksvn, sudo ntfsre-pair)\\n\""
+  },
+  "keywords": [
+    "ntfs",
+    "repair",
+    "filesystem",
+    "ntfsfix",
+    "badblocks",
+    "mount",
+    "linux",
+    "tui"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "boxen": "^5.1.2",
+    "chalk": "^4.1.2",
+    "cli-spinners": "^2.9.0",
+    "figlet": "^1.7.0",
+    "gradient-string": "^2.0.2",
+    "inquirer": "^8.2.6",
+    "ora": "^5.4.1",
+    "static-chafa": "^1.0.9"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

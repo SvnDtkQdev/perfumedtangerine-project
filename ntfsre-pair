@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Local shortcut: run from the cloned/installed folder with ./ntfsre-pair
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec node "$DIR/index.js" "$@"
