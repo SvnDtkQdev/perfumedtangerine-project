@@ -9,6 +9,15 @@
 - Option 15 (chkdsk NTFS fix - beta) upgraded: 12-stage offline → diagnose → multi-pass `ntfsfix` → bad-sector clear → hibernation/ journal replay → geometry-aware surface scan → last-resort recovery → RO/RW/write test → post-check.
 - Options 16 and 17 use NTFS sector geometry (`badblocks -b`) and improved hints; `test-markers.js` added to `npm test`.
 
+## More NTFS repair power (deep-fix pass)
+
+- Added a deeper NTFS diagnostic/repair engine (same menu/UI design): system-inode scan for NTFS records 0..15 (`ntfsinfo -i`), read-only consistency checks (`ntfsresize -i -n -P` cluster accounting and `ntfsclone -m` metadata walk), $Volume dirty/log-in-use flag parsing, parent-disk SMART health/warning assessment, and geometry-aware `badblocks` surface scans that capture exact bad block numbers.
+- Safer bad-sector handling: `ntfsfix -b` ($BadClus clear) is skipped/preserved when physical bad blocks or SMART warnings indicate failing media, to avoid marking bad sectors reusable; guidance points to backup/Windows `chkdsk /r` or disk replacement.
+- Real RW verification and adaptive recovery: write checks mount the volume, create/read back a test file, list the root, unmount cleanly, and re-run `ntfsfix -n`; failed repairs can escalate through offline recovery cycles (unmount/RO-block clear → ntfsfix → dirty/hiber/journal replay → RW verify).
+- Menu option upgrades (no design changes): option 2 auto-fix adds deep diagnose/surface/SMART gate, 4-pass repair, verified RW mount/write, and escalation; option 3 adds deep read-only integrity (inodes/consistency/SMART/probe); option 4 adds inode/consistency/SMART evidence and heuristics; options 5/7/8/9/10 add offline repair, hibernation/journal cleanup, $Bitmap cluster accounting, $LogFile/inode checks, flags-before/after, and verified RW/escalation; option 6 reports bad-block numbers and preserves $BadClus safely.
+- `chkdsk NTFS fix - beta` (option 15) expanded into a deeper staged kit: offline/SMART gate → diagnose → deep consistency/inode scan → geometry badblocks scan → multi-pass ntfsfix with safe -b gating → hibernation/journal replay → MFT/inode verification → final repair → RO+RW write/read-back verification → adaptive last-resort escalation → post-check with flags/deep-consistency summary and result verdict.
+
+
 ---
 
 ## 13.0.9 fixpack (Svn DtkQdev)
