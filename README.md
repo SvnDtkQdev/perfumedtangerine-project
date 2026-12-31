@@ -54,9 +54,9 @@ H 19. [License](#license)
 ## Install
 
 ```bash
-unzip ntfsrepairclone-13.0.9-full.zip
-cd ntfsrepairclone
-sudo bash ./installer.sh
+unzip ntfsrepair.zip
+cd ntfsrepair
+sudo ./installer.sh
 sudo ntfs-repair
 # or
 git clone https://github.com/SvnDtkQdev/perfumedtangerine-project.git
