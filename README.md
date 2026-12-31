@@ -27,7 +27,7 @@ H 19. [License](#license)
 
 | | |
 |---|---|
-| **UI** | Full-screen menus, ANSI clear, key image (`redkeys.png`) |
+| **UI** | Full-screen menus, ANSI clear, key image (`src/redkeys.png`) |
 | **Core tools** | `ntfsfix`, `ntfs-3g`, `ntfsinfo`, `badblocks`, `lsblk`, `blkid` |
 | **Goal** | Dirty flag / hibernation / light corruption / force mount |
 | **Not a clone of** | Microsoft `chkdsk` (deep MFT rebuild still needs Windows) |
@@ -56,8 +56,8 @@ H 19. [License](#license)
 ```bash
 unzip ntfsrepairclone-13.0.9-full.zip
 cd ntfsrepairclone
-sudo bash ./install.sh
-sudo ./ntfs-repair
+sudo bash ./installer.sh
+sudo ntfs-repair
 # or
 git clone https://github.com/SvnDtkQdev/perfumedtangerine-project.git
 cd perfumedtangerine-project
@@ -65,12 +65,12 @@ sudo ./installer.sh
 sudo ntfs-repair
 ```
 
-> **What `install.sh` does**
+> **What `installer.sh` / `scripts/install.sh` does**
 >
 > > E1. `npm install` (Node packages)  
 > > E3.  System packages via **pacman / apt / dnf / zypper** `ntfs-3g`, `e2fsprogs` / `badblocks`, `util-linux`)  
 > > E0.  Global commands: `ntfs-repair`, `ksvn`, `ntfsre-pair`  
-> > E6.  If `ntfsfix` is still missing → optional `./install-system-deps.sh` (source build into `./deps`)
+> > E6.  If `ntfsfix` is still missing → optional `./scripts/install-system-deps.sh` (source build into `./deps`)
 
 
 ---
@@ -133,16 +133,30 @@ See **option 11 — informations** for live paths and ✓/✗ status.
 ## Project layout
 
 ```
-ntfsrepairclone/
-├── index.js                 # main application
+perfumedtangerine-project/
+├── installer.sh             # main installer entrypoint (runs scripts/installer.sh)
 ├── package.json             # name ntfs-repair, version 13.0.9
-├── install.sh               # npm + system packages + global bins
-├── install-system-deps.sh   # optional local source build → ./deps
-├── ntfs-repair / ksvn / ntfsre-pair   # local launchers
-├── redkeys.png              # main-menu key image
 ├── README.md                # this file
-├── CHANGES.md
-└── node_modules/
+├── LICENSE
+├── .gitignore
+├── ntfsrepair.zip           # packaged copy of the project (outside source folders)
+├── src/
+│   ├── index.js             # main application
+│   └── redkeys.png          # main-menu key image
+├── scripts/
+│   ├── installer.sh         # npm + system packages + global bins
+│   ├── install.sh           # compatibility wrapper
+│   ├── install-system-deps.sh # optional local source build → ./deps
+│   ├── ntfs-repair          # local launcher
+│   ├── ksvn                 # local launcher
+│   └── ntfsre-pair          # local launcher
+├── tests/
+│   ├── test-markers.js
+│   ├── test-smoke.js
+│   └── ...                  # UI/render checks
+└── docs/
+    ├── CHANGES.md
+    └── documentation.txt
 ```
 
 ---

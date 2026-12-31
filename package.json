@@ -2,17 +2,17 @@
   "name": "ntfs-repair",
   "version": "13.0.9",
   "description": "Terminal-based NTFS diagnostics and repair helper (ntfsfix/ntfsinfo/badblocks) with menu-driven UI \u2014 v1.3.0.9 by SvN DtkQdev",
-  "main": "index.js",
+  "main": "src/index.js",
   "bin": {
-    "ntfs-repair": "./index.js",
-    "ksvn": "./index.js",
-    "ntfsre-pair": "./index.js"
+    "ntfs-repair": "./src/index.js",
+    "ksvn": "./src/index.js",
+    "ntfsre-pair": "./src/index.js"
   },
   "scripts": {
     "start": "node index.js",
-    "test": "node --check index.js && node test-markers.js && node test-key-exact.js && node test-key-final.js && node test-key-colors.js && node test-rotation.js && node test-smoke.js",
-    "install-deps": "npm install && bash ./install-system-deps.sh",
-    "postinstall": "echo \"\\n\u2713 NTFS-REPAIR npm deps installed.\" && echo \"Run: sudo bash ./install.sh   (installs system packages: ntfs-3g, badblocks, util-linux, \u2026)\" && echo \"Then: sudo ntfs-repair (or sudo ksvn / sudo ntfsre-pair)\\n\""
+    "test": "node --check src/index.js && node tests/test-markers.js && node tests/test-key-exact.js && node tests/test-key-final.js && node tests/test-key-colors.js && node tests/test-rotation.js && node tests/test-smoke.js",
+    "install-deps": "npm install && bash ./scripts/install-system-deps.sh",
+    "postinstall": "echo \"\\n\u2713 NTFS-REPAIR npm deps installed.\" && echo \"Run: sudo bash ./installer.sh   (installs system packages: ntfs-3g, badblocks, util-linux, \u2026)\" && echo \"Then: sudo ntfs-repair (or sudo ksvn / sudo ntfsre-pair)\\n\""
   },
   "keywords": [
     "ntfs",

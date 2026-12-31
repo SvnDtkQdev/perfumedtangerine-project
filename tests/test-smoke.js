@@ -12,7 +12,7 @@ if (spawnSync('script', ['--version'], { stdio: 'ignore' }).status !== 0) {
 }
 
 const ALIVE_MS = Number(process.env.SMOKE_ALIVE_MS || 4000);   // the old bug killed the app after ~0.5-2 s
-const app = path.join(__dirname, 'index.js');
+const app = path.join(__dirname, '..', 'src', 'index.js');
 const cmd = `stty rows 50 cols 120; exec ${JSON.stringify(process.execPath)} ${JSON.stringify(app)}`;
 const child = spawn('script', ['-qefc', cmd, '/dev/null'], {
   stdio: ['pipe', 'pipe', 'pipe'],

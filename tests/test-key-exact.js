@@ -14,7 +14,7 @@ try { lib = require('static-chafa'); } catch (e) {
 const { Chafa, PixelMode, ColorSpace, DitherMode } = lib;
 
 const COLS = 70, ROWS = 18;
-const img = path.join(__dirname, 'redkeys.png');
+const img = path.join(__dirname, '..', 'src', 'redkeys.png');
 if (!fs.existsSync(img)) { console.error('FAIL: missing redkeys.png'); process.exit(1); }
 
 const chafa = new Chafa({

@@ -5,7 +5,7 @@
 //  - all previously changed markers/colors are preserved
 process.env.NTFSREPAIR_TEST_HOOK = '1';
 const assert = require('assert');
-const api = require('./index.js');
+const api = require('../src/index.js');
 const { MARKER_POOL, markerColors, sessionState, initializeMarkers, markOptionCompleted, renderMenuChoice } = api;
 
 const expected = [..."!@#$%^&*()`~13690-=_+[]{}\\|;:'\",.<>/?"];

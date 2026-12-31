@@ -5,8 +5,9 @@
 
 set -euo pipefail
 
-NTFSREPAIR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DEPS_DIR="$NTFSREPAIR_DIR/deps"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+DEPS_DIR="$ROOT_DIR/deps"
 BUILD_DIR="$DEPS_DIR/build"
 PREFIX="$DEPS_DIR/usr"
 BIN_DIR="$PREFIX/bin"

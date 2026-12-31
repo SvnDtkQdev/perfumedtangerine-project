@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const cp = require('child_process');
 
-const app = path.join(__dirname, 'index.js');
+const app = path.join(__dirname, '..', 'src', 'index.js');
 if (!fs.existsSync(app)) { console.error('FAIL: missing index.js'); process.exit(1); }
 cp.execFileSync(process.execPath, ['--check', app], { stdio: 'inherit' });
 

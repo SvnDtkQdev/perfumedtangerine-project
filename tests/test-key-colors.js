@@ -2,7 +2,7 @@
 // Checks that redkeys.png is a real PNG and that the render keeps the original colours.
 const fs = require('fs');
 const path = require('path');
-const img = path.join(__dirname, 'redkeys.png');
+const img = path.join(__dirname, '..', 'src', 'redkeys.png');
 if (!fs.existsSync(img)) { console.error('FAIL: missing redkeys.png'); process.exit(1); }
 const buf = fs.readFileSync(img);
 if (buf.slice(0, 8).toString('hex') !== '89504e470d0a1a0a') { console.error('FAIL: redkeys.png is not a PNG'); process.exit(1); }

@@ -5,7 +5,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$SCRIPT_DIR"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$ROOT_DIR"
 
 echo "========================================="
 echo "  NTFS-REPAIR Installation Script"
@@ -32,7 +33,7 @@ echo "✅ Node.js $NODE_VERSION"
 echo "✅ npm $(npm --version)"
 
 echo ""
-echo "Installing npm dependencies in: $SCRIPT_DIR"
+echo "Installing npm dependencies in: $ROOT_DIR"
 npm install
 
 # ---------- System dependencies (always on install) ----------
@@ -65,7 +66,7 @@ install_system_pkgs() {
     run_as_root zypper install -y ntfs-3g ntfsprogs e2fsprogs util-linux psmisc coreutils
   else
     echo "  ⚠ Unknown package manager — install manually: ntfs-3g, e2fsprogs (badblocks), util-linux"
-    echo "  Optional local source build: sudo bash ./install-system-deps.sh"
+    echo "  Optional local source build: sudo bash ./scripts/install-system-deps.sh"
     return 0
   fi
 }
@@ -105,7 +106,7 @@ else
 fi
 
 # Ensure local launchers are executable
-chmod +x "$SCRIPT_DIR/ntfs-repair" "$SCRIPT_DIR/ksvn" "$SCRIPT_DIR/ntfsre-pair" "$SCRIPT_DIR/index.js" 2>/dev/null || true
+chmod +x "$SCRIPT_DIR/ntfs-repair" "$SCRIPT_DIR/ksvn" "$SCRIPT_DIR/ntfsre-pair" "$ROOT_DIR/src/index.js" "$ROOT_DIR/installer.sh" 2>/dev/null || true
 
 echo ""
 echo "Verifying commands..."

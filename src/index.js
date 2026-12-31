@@ -14,7 +14,8 @@ const { spawn, spawnSync } = require('child_process');
 // CONFIGURATION & CONSTANTS
 // ============================================
 
-const APP_DIR = __dirname;
+const APP_DIR = path.join(__dirname, '..');
+const SRC_DIR = __dirname;
 const APP_VERSION = '13.0.9';
 const APP_AUTHOR = 'Svn DtkQdev';
 // Exact character range allowed as main-menu [marker] after returning to the main menu:
@@ -42,7 +43,7 @@ const MENU_OPTIONS = [
 ];
 
 const STATUS_BAR_LENGTH = 60;
-const KEY_IMAGE_PATH = path.join(APP_DIR, 'redkeys.png');
+const KEY_IMAGE_PATH = path.join(SRC_DIR, 'redkeys.png');
 const DEPS_DIR = path.join(APP_DIR, 'deps');
 const DEPS_BIN_DIR = path.join(DEPS_DIR, 'usr', 'bin');
 const DEPS_ENV_SCRIPT = path.join(DEPS_DIR, 'env.sh');

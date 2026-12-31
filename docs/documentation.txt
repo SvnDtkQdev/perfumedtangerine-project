@@ -11,7 +11,7 @@
 
   unzip ntfsrepairclone-13.0.9-full.zip
   cd ntfsrepairclone
-  sudo bash ./install.sh
+  sudo bash ./installer.sh
   sudo ./ntfs-repair
 
   git clone https://github.com/SvnDtkQdev/perfumedtangerine-project.git
@@ -32,18 +32,18 @@
   INSTALL
 --------------------------------------------------------------------------------
 
-  install.sh:
+  installer.sh (root) / scripts/install.sh:
     [1] npm install
     [2] system packages (pacman | apt | dnf | zypper)
         ntfs-3g / ntfsprogs, e2fsprogs (badblocks), util-linux, ...
     [3] global bins: ntfs-repair, ksvn, ntfsre-pair
-    [4] if ntfsfix missing → install-system-deps.sh (./deps)
+    [4] if ntfsfix missing → scripts/install-system-deps.sh (./deps)
 
 --------------------------------------------------------------------------------
   MAIN MENU UI
 --------------------------------------------------------------------------------
 
-  * Title NTFS-REPAIR + key image (redkeys.png)
+  * Title NTFS-REPAIR + key image (src/redkeys.png)
   * Selected volumes: /dev/sdXN (Company Name "label" size)
   * Options 01–17 with white [brackets]; completed = colored marker char
   * Terminal fully cleared on every menu change / return to main
