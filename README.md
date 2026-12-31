@@ -55,7 +55,7 @@ H 19. [License](#license)
 
 ```bash
 unzip ntfsrepair.zip
-cd ntfsrepair
+cd ntfsrepairclone
 sudo ./installer.sh
 sudo ntfs-repair
 # or
