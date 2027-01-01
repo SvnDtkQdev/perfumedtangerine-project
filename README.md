@@ -67,7 +67,7 @@ sudo ntfs-repair
 
 > **What `installer.sh` / `scripts/install.sh` does**
 >
-> > E1. `npm install` (Node packages)  
+> > E1.`npm install` (Node packages)  
 > > E3.  System packages via **pacman / apt / dnf / zypper** `ntfs-3g`, `e2fsprogs` / `badblocks`, `util-linux`)  
 > > E0.  Global commands: `ntfs-repair`, `ksvn`, `ntfsre-pair`  
 > > E6.  If `ntfsfix` is still missing → optional `./scripts/install-system-deps.sh` (source build into `./deps`)
